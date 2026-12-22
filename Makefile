@@ -34,8 +34,10 @@ live-feishu live-lark: smoke
 	DUCKDB=$(DUCKDB) build/smoke $@
 # Community CI provides Rust and Python, without requiring a DuckDB CLI.
 .PHONY: test_release test_debug
+# Community CI runs this twice, first in Docker and then on the host.
+# Keep Cargo locks and build outputs private to each invocation.
 test_release test_debug:
-	cargo test --locked
+	$(PYTHON_BIN) tools/ci_test.py
 
 test: e2e
 e2e: smoke
