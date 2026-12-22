@@ -8,7 +8,17 @@
 
 真实验收使用 DuckDB CLI 2.0.1。按下文配置凭据，另设 `FEISHU_SHEET_URL`、`FEISHU_SHEET_RANGE`（如 `tab!A1:B2`），运行 `make live-feishu`。海外站使用 `LARK_` 前缀和 `make live-lark`。只检查能否发现工作表并读取非空行集，不核对单元格内容，隐藏 CLI 输出。
 
-## 多维表格只读预览
+## 多维表格写入预览
+
+仅在可信专用进程内使用。默认禁写。宿主设置 `FEISHU_BASE_WRITE_URL` 指定文档，`FEISHU_BASE_WRITE_TABLE` 指定表 ID，`FEISHU_BASE_WRITE_MODE` 只允许 `create` 或 `update` 中的一种。需文档授权、`base:record:read` 及对应的 `base:record:create` 或 `base:record:update`。国际站使用 `LARK_` 前缀，函数名里的 `feishu` 改为 `lark`。用完撤销配置。电子表格写入开关独立。
+
+单独执行 `CALL create_feishu_base_records(url, table_id, payload, client_token)` 或 `CALL update_feishu_base_records(url, table_id, payload, client_token)`。新增传入 JSON 字符串 `[ {"fields":{"code":"001","amount":80}} ]`，更新时每条还需在 `fields` 同级指定唯一 `record_id`。参见 [Excel 导入和更新示例](examples/base_write.sql)。
+
+每批 1–100 条，输入和编码后请求均不超过 1 MiB。每条 1–512 个不重名字段，支持非空文本、布尔值和普通数字（去掉小数末尾零后最多 15 位）。暂不接受空值、等号开头的公式文本、复杂字段或删除操作。先用小型测试表验证。
+
+为每批生成小写 UUIDv4，和原始数据一起保存。每次扫描最多发送一次写请求，携带该 `client_token`，随后用 `batch_get` 按 ID 核对提交的字段。成功返回核验行数 `verified_records` 和按回执顺序排列的 ID 数组文本 `record_ids`。写入回执顺序变化、服务端转换字段或读权限不足都可能导致写入成功但核验失败。先查目标表，确认需要重试时复用原批次 UUID 和数据。扩展不做本地去重，重复执行及 `EXPLAIN ANALYZE` 可能再次写入，SQL 回滚无法撤销远端修改。
+
+## 多维表格读取预览
 
 在可信宿主注入具有目标多维表格及相应接口读取权限的 `FEISHU_ACCESS_TOKEN` 或 `LARK_ACCESS_TOKEN`。同一进程的 SQL 用户共享该身份。短期令牌优先且不会自动续期。也可以只配置 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`，国际站改用 `LARK_` 前缀。多维表格按查询需要分别申请 `base:table:read`、`base:field:read`、`base:view:read`、`base:record:read`，应用还需目标文档授权。
 
@@ -31,7 +41,7 @@
 - 已有短期令牌时，设置 `FEISHU_ACCESS_TOKEN`，省略 Bearer 前缀。非空令牌优先，失效时不会自动换用应用身份。
 - 自建应用自动续期时，取消上述变量并设置 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`。`FEISHU_SHEETS_SCOPE` 默认只申请 `sheets:spreadsheet:readonly`。仅开通读写权限的应用可显式指定 `sheets:spreadsheet`。这会申请权限更大的令牌，仍需显式指定写入目标才能写表。
 
-每站在进程内存中分别缓存电子表格和四种多维表格权限对应的应用凭据与令牌。请求时按有效期的 10% 提前续期，取整秒，最多提前 60 秒。HTTP 401 或接口码 99991663 触发一次重新取令牌和重试，403 直接报错。轮换凭据后重启宿主清空缓存。当前 C API 版本没有注册 `CREATE SECRET` 类型。所有 SQL 共享进程身份，禁止用于不可信或多租户 SQL。链接可能进入 SQL 历史。
+每站在进程内存中分别缓存电子表格和六种多维表格权限对应的应用凭据与令牌。请求时按有效期的 10% 提前续期，取整秒，最多提前 60 秒。GET 请求遇到 HTTP 401 或接口码 99991663 触发一次重新取令牌和重试，403 直接报错。轮换凭据后重启宿主清空缓存。当前 C API 版本没有注册 `CREATE SECRET` 类型。所有 SQL 共享进程身份，禁止用于不可信或多租户 SQL。链接可能进入 SQL 历史。
 
 ```sql
 LOAD './build/lark.duckdb_extension';

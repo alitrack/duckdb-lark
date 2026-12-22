@@ -15,7 +15,17 @@ Optional live checks use DuckDB CLI 2.0.1. Choose one credential mode below and 
 
 Use a current stable Rust toolchain, Make and the DuckDB CLI. Run `make check e2e` to lint, run unit tests, build the release library and test a **separate** fixture library against an in-process loopback HTTP server. Fixture builds use synthetic tokens only. `make release` builds the native unsigned file. Only use `duckdb -unsigned` in a trusted local session with artifacts you trust.
 
-## Read-only Base (Bitable) preview
+## Base record writes (branch preview)
+
+Use a dedicated trusted process. All SQL in that process can act as the host. Writes are disabled unless `FEISHU_BASE_WRITE_URL` identifies the target Base, `FEISHU_BASE_WRITE_TABLE` matches the table ID and `FEISHU_BASE_WRITE_MODE` is exactly `create` or `update`. Grant document access, `base:record:read` and the corresponding `base:record:create` or `base:record:update`. Use `LARK_` and replace `feishu` with `lark` for the international site. Unset write settings after use. Sheets settings do not enable Base writes.
+
+Run a standalone `CALL create_feishu_base_records(url, table_id, payload, client_token)` or `CALL update_feishu_base_records(url, table_id, payload, client_token)`. Pass a JSON string containing 1–100 objects. Create takes `[ {"fields":{"code":"001","amount":80}} ]`. Update requires a distinct `record_id` alongside `fields` in each object. Only supplied fields are checked. See the [Excel import and update example](examples/base_write.sql).
+
+Payload and encoded request are each limited to 1 MiB. Each record accepts 1–512 distinct field names with boolean, nonempty text or plain numeric values (up to 15 digits after removing trailing fractional zeros). Empty values, formula-like text starting with `=`, nested values, nulls and deletion are unsupported. Use text cells for IDs. Test against a small disposable table first.
+
+Persist a fresh lowercase UUIDv4 per logical batch with the exact payload. Each executed scan sends at most one mutation with this `client_token`, then calls `batch_get` to check returned IDs and values. The result is `verified_records` and a JSON string `record_ids` in receipt order. Verification assumes the mutation receipt follows input order. A reordered receipt or a server-side value conversion may fail verification after a successful write. On any uncertain outcome inspect the table before retrying. Preserve the same UUID for the same request. There is no local deduplication or exactly-once guarantee. Re-execution and `EXPLAIN ANALYZE` can write again. SQL rollback cannot undo remote changes.
+
+## Base (Bitable) reading preview
 
 Use a direct `/base/` link and a host-provided `FEISHU_ACCESS_TOKEN` or `LARK_ACCESS_TOKEN` with read access to the Base and the corresponding table, field and record APIs. A fixed token takes precedence and is never refreshed. Alternatively supply `FEISHU_APP_ID` and `FEISHU_APP_SECRET` (or the Lark equivalents). App mode requests `base:table:read`, `base:field:read`, `base:view:read` or `base:record:read` separately on demand. Grant the permissions used by your queries and share the document with the identity. The Sheets scope setting does not affect Base. SQL users share the host identity. Only query trusted documents in trusted sessions.
 
@@ -49,7 +59,7 @@ Inject environment variables through your host secret manager. Replace `FEISHU_`
 - A nonblank `FEISHU_ACCESS_TOKEN` takes precedence. Supply a short-lived tenant or user token without the Bearer prefix. This mode never renews or falls back to app credentials.
 - For a custom app, unset the token and supply `FEISHU_APP_ID` and `FEISHU_APP_SECRET`. `FEISHU_SHEETS_SCOPE` defaults to `sheets:spreadsheet:readonly`. If the app has only the broader Sheets grant, explicitly set `sheets:spreadsheet`. This requests a broader token. Writes still require an explicit target.
 
-The [OAuth client credentials flow](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/authentication-management/access-token/tenant_access_token) uses fixed accounts hosts. Each site has one Sheets cache slot and four separate Base slots. Each populated slot retains app credentials and its token in process memory. Requests renew on demand before expiry (10% margin rounded down, capped at 60 seconds). HTTP 401 or API code 99991663 allows one reissue per GET. HTTP 403 fails immediately. Restart the host to remove cached credentials after rotation. This C API build does not register a DuckDB `CREATE SECRET` type.
+The [OAuth client credentials flow](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/authentication-management/access-token/tenant_access_token) uses fixed accounts hosts. Each site has one Sheets cache slot and six separate Base slots. Each populated slot retains app credentials and its token in process memory. Requests renew on demand before expiry (10% margin rounded down, capped at 60 seconds). HTTP 401 or API code 99991663 allows one reissue per GET. HTTP 403 fails immediately. Restart the host to remove cached credentials after rotation. This C API build does not register a DuckDB `CREATE SECRET` type.
 
  SQL users share that process identity. Never load this build into a multi-user, untrusted SQL or restricted environment. HTTP uses fixed API hosts, no redirects or proxies. Document URLs may be logged in SQL history.
 

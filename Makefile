@@ -56,3 +56,5 @@ e2e: smoke
 	DUCKDB=$(DUCKDB) build/oauth
 	rustc --edition=2021 tools/writeback.rs -o build/writeback$(if $(filter Windows_NT,$(OS)),.exe)
 	DUCKDB=$(DUCKDB) build/writeback
+	rustc --edition=2021 tools/base_write.rs -o build/base_write$(if $(filter Windows_NT,$(OS)),.exe)
+	DUCKDB=$(DUCKDB) build/base_write

@@ -25,13 +25,15 @@ struct Entry {
     token: Arc<String>,
     until: Instant,
 }
-static CACHE: [Mutex<Option<Entry>>; 10] = [const { Mutex::new(None) }; 10];
+static CACHE: [Mutex<Option<Entry>>; 14] = [const { Mutex::new(None) }; 14];
 fn slot(app: &App, lark: bool) -> &'static Mutex<Option<Entry>> {
     let resource = match app.scope.as_str() {
         "base:table:read" => 1,
         "base:field:read" => 2,
         "base:view:read" => 3,
         "base:record:read" => 4,
+        "base:record:create" => 5,
+        "base:record:update" => 6,
         _ => 0,
     };
     &CACHE[2 * resource + lark as usize]

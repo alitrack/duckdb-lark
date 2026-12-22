@@ -2,6 +2,7 @@
 mod auth;
 mod auto;
 mod base;
+mod base_write;
 mod http;
 mod range;
 mod sheets;
@@ -153,6 +154,7 @@ unsafe fn register(con: &Connection) -> Result<(), ExtensionError> {
     }
     base::register(con)?;
     auto::register(con)?;
+    base_write::register(con)?;
     writeback::register(con)
 }
 quack_rs::entry_point_v2!(lark_init_c_api, |con| register(con));

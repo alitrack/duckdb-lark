@@ -24,7 +24,7 @@ fn main() -> ExitCode {
         .unwrap()
         .replace('\\', "/")
         .replace('\'', "''");
-    let mut sql = format!("LOAD '{file}'; SELECT IF(count(distinct function_name)=24, 'PASS', error('missing functions')) FROM duckdb_functions() WHERE function_name IN ('lark_sheets','feishu_sheets','read_lark_sheet','read_feishu_sheet','read_lark_sheet_raw','read_feishu_sheet_raw','read_lark_sheet_auto','read_feishu_sheet_auto','write_feishu_sheet','write_lark_sheet','feishu_base_tables','lark_base_tables','feishu_base_fields','lark_base_fields','read_feishu_base','read_lark_base','feishu_base_views','lark_base_views','read_feishu_base_view','read_lark_base_view','read_feishu_base_auto','read_lark_base_auto','read_feishu_base_view_auto','read_lark_base_view_auto');");
+    let mut sql = format!("LOAD '{file}'; SELECT IF(count(distinct function_name)=28, 'PASS', error('missing functions')) FROM duckdb_functions() WHERE function_name IN ('lark_sheets','feishu_sheets','read_lark_sheet','read_feishu_sheet','read_lark_sheet_raw','read_feishu_sheet_raw','read_lark_sheet_auto','read_feishu_sheet_auto','write_feishu_sheet','write_lark_sheet','feishu_base_tables','lark_base_tables','feishu_base_fields','lark_base_fields','read_feishu_base','read_lark_base','feishu_base_views','lark_base_views','read_feishu_base_view','read_lark_base_view','read_feishu_base_auto','read_lark_base_auto','read_feishu_base_view_auto','read_lark_base_view_auto','create_feishu_base_records','create_lark_base_records','update_feishu_base_records','update_lark_base_records');");
     if let Some(name) = site {
         let key = name.to_ascii_uppercase();
         let present =

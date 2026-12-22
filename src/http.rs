@@ -67,11 +67,28 @@ impl Api {
     // Never route a mutation through the GET refresh/retry loop.
     pub fn put_once(&self, path: &str, body: Vec<u8>) -> Result<Value, String> {
         self.auth.check_write_scope()?;
+        self.send_once(reqwest::Method::PUT, path, body, 65536)
+    }
+    pub fn base_post(
+        lark: bool,
+        scope: &'static str,
+        path: &str,
+        body: Vec<u8>,
+    ) -> Result<Value, String> {
+        Self::base(lark, scope)?.send_once(reqwest::Method::POST, path, body, 12 * 1024 * 1024)
+    }
+    fn send_once(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Vec<u8>,
+        limit: usize,
+    ) -> Result<Value, String> {
         let token = self.auth.token(&self.client)?;
         let unknown = "write unconfirmed; inspect the destination before retrying";
         let res = self
             .client
-            .put(format!("{}{path}", self.origin))
+            .request(method, format!("{}{path}", self.origin))
             .bearer_auth(token.as_str())
             .header("content-type", "application/json; charset=utf-8")
             .body(body)
@@ -81,10 +98,10 @@ impl Api {
             return Err(format!("{unknown} (HTTP {})", res.status().as_u16()));
         }
         let mut bytes = Vec::new();
-        res.take(65537)
+        res.take(limit as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| unknown)?;
-        if bytes.len() > 65536 {
+        if bytes.len() > limit {
             return Err(unknown.into());
         }
         let mut reply: Value = serde_json::from_slice(&bytes).map_err(|_| unknown)?;

@@ -25,13 +25,13 @@ fn decimal(n: &serde_json::Number) -> String {
         s
     }
 }
-fn same(a: &Value, b: &Value) -> bool {
+pub(crate) fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => decimal(x) == decimal(y),
         _ => a == b,
     }
 }
-fn valid(v: &Value) -> bool {
+pub(crate) fn valid(v: &Value) -> bool {
     match v {
         Value::String(s) => {
             !s.is_empty()
