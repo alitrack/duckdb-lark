@@ -1,0 +1,156 @@
+use crate::auth::Auth;
+use reqwest::{blocking::Client, redirect::Policy, StatusCode};
+use serde_json::Value;
+use std::{io::Read, time::Duration};
+
+pub enum Failure {
+    Large,
+    Other(String),
+}
+impl From<&str> for Failure {
+    fn from(s: &str) -> Self {
+        Self::Other(s.into())
+    }
+}
+pub struct Api {
+    client: Client,
+    origin: String,
+    auth: Auth,
+}
+impl Api {
+    pub fn new(lark: bool) -> Result<Self, String> {
+        #[cfg(not(feature = "fixtures"))]
+        let (origin, auth) = (
+            if lark {
+                "https://open.larksuite.com"
+            } else {
+                "https://open.feishu.cn"
+            }
+            .to_owned(),
+            Auth::load(lark)?,
+        );
+        #[cfg(feature = "fixtures")]
+        let (origin, auth) = {
+            let port = std::env::var("LARK_FIXTURE_PORT")
+                .ok()
+                .and_then(|s| s.parse::<u16>().ok())
+                .ok_or("fixture port missing")?;
+            let origin = format!("http://127.0.0.1:{port}");
+            let auth = Auth::fixture(lark, &origin);
+            (origin, auth)
+        };
+        let client = Client::builder()
+            .no_proxy()
+            .retry(reqwest::retry::never())
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|_| "cannot initialize Sheets client")?;
+        Ok(Self {
+            client,
+            origin,
+            auth,
+        })
+    }
+    // Never route a mutation through the GET refresh/retry loop.
+    pub fn put_once(&self, path: &str, body: Vec<u8>) -> Result<Value, String> {
+        self.auth.check_write_scope()?;
+        let token = self.auth.token(&self.client)?;
+        let unknown = "write unconfirmed; inspect the destination before retrying";
+        let res = self
+            .client
+            .put(format!("{}{path}", self.origin))
+            .bearer_auth(token.as_str())
+            .header("content-type", "application/json; charset=utf-8")
+            .body(body)
+            .send()
+            .map_err(|_| unknown)?;
+        if !res.status().is_success() {
+            return Err(format!("{unknown} (HTTP {})", res.status().as_u16()));
+        }
+        let mut bytes = Vec::new();
+        res.take(65537)
+            .read_to_end(&mut bytes)
+            .map_err(|_| unknown)?;
+        if bytes.len() > 65536 {
+            return Err(unknown.into());
+        }
+        let mut reply: Value = serde_json::from_slice(&bytes).map_err(|_| unknown)?;
+        let code = reply["code"].as_i64().ok_or(unknown)?;
+        if code != 0 {
+            return Err(format!("{unknown} (API code {code})"));
+        }
+        reply
+            .get_mut("data")
+            .map(Value::take)
+            .ok_or_else(|| unknown.into())
+    }
+    pub fn get(&self, path: &str) -> Result<Value, Failure> {
+        const MAX: u64 = 12 * 1024 * 1024;
+        let mut refreshed = false;
+        let mut attempt = 0;
+        loop {
+            let token = self.auth.token(&self.client).map_err(Failure::Other)?;
+            let res = self
+                .client
+                .get(format!("{}{path}", self.origin))
+                .bearer_auth(token.as_str())
+                .send()
+                .map_err(|_| "Sheets transport failure")?;
+            match res.status() {
+                StatusCode::TOO_MANY_REQUESTS if attempt < 2 => {
+                    let delay = res
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|s| s.to_str().ok()?.parse::<u64>().ok())
+                        .unwrap_or(1 << attempt);
+                    if delay > 10 {
+                        return Err("Sheets retry delay exceeds 10 seconds".into());
+                    }
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_secs(delay));
+                    continue;
+                }
+                StatusCode::PAYLOAD_TOO_LARGE => return Err(Failure::Large),
+                StatusCode::UNAUTHORIZED if self.auth.reject(&token) && !refreshed => {
+                    refreshed = true;
+                    continue;
+                }
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                    return Err(
+                        "Sheets access denied: verify token, scope and document sharing".into(),
+                    )
+                }
+                status if !status.is_success() && status != StatusCode::BAD_REQUEST => {
+                    return Err(Failure::Other(format!("Sheets HTTP {}", status.as_u16())))
+                }
+                _ => {}
+            }
+            let bad_request = res.status() == StatusCode::BAD_REQUEST;
+            let mut bytes = Vec::new();
+            res.take(MAX + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| "incomplete Sheets response")?;
+            if bytes.len() as u64 > MAX {
+                return Err(Failure::Large);
+            }
+            let mut json: Value =
+                serde_json::from_slice(&bytes).map_err(|_| "malformed Sheets JSON")?;
+            let code = json["code"].as_i64().ok_or("missing Sheets status")?;
+            if code == 99991663 && self.auth.reject(&token) && !refreshed {
+                refreshed = true;
+                continue;
+            }
+            if bad_request && code == 0 {
+                return Err("Sheets HTTP 400".into());
+            }
+            if code != 0 {
+                return Err(Failure::Other(format!("Sheets API code {code}")));
+            }
+            if !json["data"].is_object() {
+                return Err("missing Sheets data".into());
+            }
+            return Ok(json["data"].take());
+        }
+    }
+}

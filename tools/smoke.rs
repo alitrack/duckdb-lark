@@ -1,0 +1,58 @@
+//! Run a local release check, or opt in to one site's read-only API.
+use std::{
+    env,
+    process::{Command, ExitCode},
+};
+fn main() -> ExitCode {
+    let mut args = env::args().skip(1);
+    let site = match args.next().as_deref() {
+        None => None,
+        Some("live-feishu") => Some("feishu"),
+        Some("live-lark") => Some("lark"),
+        _ => return ExitCode::FAILURE,
+    };
+    if args.next().is_some() {
+        return ExitCode::FAILURE;
+    }
+    let path = env::current_dir()
+        .unwrap()
+        .join("build/release/lark.duckdb_extension");
+    let file = path
+        .to_str()
+        .unwrap()
+        .replace('\\', "/")
+        .replace('\'', "''");
+    let mut sql = format!("LOAD '{file}'; SELECT IF(count(distinct function_name)=10, 'PASS', error('missing functions')) FROM duckdb_functions() WHERE function_name IN ('lark_sheets','feishu_sheets','read_lark_sheet','read_feishu_sheet','read_lark_sheet_raw','read_feishu_sheet_raw','read_lark_sheet_auto','read_feishu_sheet_auto','write_feishu_sheet','write_lark_sheet');");
+    if let Some(name) = site {
+        let key = name.to_ascii_uppercase();
+        let present =
+            |suffix: &str| env::var(format!("{key}_{suffix}")).is_ok_and(|v| !v.trim().is_empty());
+        if !(present("ACCESS_TOKEN") || present("APP_ID") && present("APP_SECRET")) {
+            eprintln!("Missing {key} access token or app credentials");
+            return ExitCode::FAILURE;
+        }
+        for suffix in ["SHEET_URL", "SHEET_RANGE"] {
+            let var = format!("{key}_{suffix}");
+            if env::var(&var).unwrap_or_default().trim().is_empty() {
+                eprintln!("Missing {var}");
+                return ExitCode::FAILURE;
+            }
+        }
+        sql.push_str(&format!("SELECT IF(count(*)>0, 'PASS', error('no sheets')) FROM {name}_sheets(getenv('{key}_SHEET_URL')); SELECT IF(count(*)>0, 'PASS', error('no rows')) FROM read_{name}_sheet(getenv('{key}_SHEET_URL'), getenv('{key}_SHEET_RANGE'));"));
+    }
+    let output = Command::new(env::var_os("DUCKDB").unwrap_or_else(|| "duckdb".into()))
+        .args(["-unsigned", "-batch", "-list", "-noheader", "-c", &sql])
+        .output()
+        .expect("DuckDB CLI required");
+    let expected = if site.is_some() { 3 } else { 1 };
+    if !output.status.success()
+        || !String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .eq(std::iter::repeat_n("PASS", expected))
+    {
+        eprintln!("Release check failed. Check the CLI, platform and, for live tests, authorization and range. CLI output withheld.");
+        return ExitCode::FAILURE;
+    }
+    println!("PASS release checks ({expected})");
+    ExitCode::SUCCESS
+}

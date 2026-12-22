@@ -1,0 +1,52 @@
+name: Native checks
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  native:
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            cli: linux-amd64
+            platform: linux_amd64
+            digest: b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca
+          - os: macos-15
+            cli: osx-arm64
+            platform: osx_arm64
+            digest: 7809dc1ea9215db53f76bdd539e38186c2310b6a3b5800581bf65876048556aa
+          - os: windows-2022
+            cli: windows-amd64
+            platform: windows_amd64
+            digest: 8e40d1e9c53dfd70dd671c1f886506211bd054272e7eed35e8aa979ad7bcc9b7
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - if: runner.os == 'Windows'
+        run: choco install make -y
+      - name: Verify DuckDB CLI and run offline tests
+        shell: bash
+        env:
+          CLI: ${{ matrix.cli }}
+          DIGEST: ${{ matrix.digest }}
+          DUCKDB_PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -eu
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          export RUSTUP_TOOLCHAIN=stable
+          curl -fLsS --retry 3 -o build-cli.tgz "https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-$CLI.tar.gz"
+          python -c 'import hashlib,os,sys; sys.exit(hashlib.sha256(open("build-cli.tgz","rb").read()).hexdigest()!=os.environ["DIGEST"])'
+          mkdir -p build/cli
+          tar -xzf build-cli.tgz -C build/cli
+          export PATH="$PWD/build/cli:$PATH"
+          duckdb --version
+          make SHELL=bash PYTHON_BIN=python configure
+          make SHELL=bash PYTHON_BIN=python check e2e

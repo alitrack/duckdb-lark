@@ -1,0 +1,21 @@
+[package]
+name = "duckdb-lark"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Read Lark and Feishu spreadsheets in DuckDB"
+
+[lib]
+name = "lark"
+crate-type = ["cdylib"]
+
+[dependencies]
+libduckdb-sys = { version = "=1.10504.0", features = ["loadable-extension"] }
+serde_json = {version="1", features=["arbitrary_precision"]}
+reqwest = { version="0.12", default-features=false, features=["blocking","rustls-tls"] }
+url = "2"
+quack-rs = "=0.18.0"
+chrono = { version = "0.4.46", default-features = false, features = ["std"] }
+
+[features]
+fixtures = []

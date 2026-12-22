@@ -1,0 +1,63 @@
+# DuckDB for Lark and Feishu Sheets
+
+[中文](README_cn.md) · Local preview, read-only by default · MIT
+
+Query a rectangular range and reconcile it with local SQL tables. This Rust extension targets ordinary spreadsheets. It has no Base/Bitable functions or replacement scans. Community installation depends on registry approval and binary publication.
+
+## Native builds
+
+Initialize the pinned DuckDB tools with `git submodule update --init`, then run `make configure` before `make check e2e`. Use Python 3 with venv for the upstream build scripts. Reconfigure after switching platforms. The standard output is `build/release/lark.duckdb_extension`. On macOS, use an absolute path in LOAD. The manual Native checks workflow targets Linux x64, Apple Silicon and Windows x64. It does not publish artifacts.
+
+Optional live checks use DuckDB CLI 2.0.1. Choose one credential mode below and set `FEISHU_SHEET_URL` and `FEISHU_SHEET_RANGE` (e.g. `tab!A1:B2`) in a trusted environment and run `make live-feishu`. For `make live-lark` replace the prefix with `LARK_`. These checks require nonempty sheet discovery and a readable range. They suppress CLI output and do not check cell contents.
+
+
+Use a current stable Rust toolchain, Make and the DuckDB CLI. Run `make check e2e` to lint, run unit tests, build the release library and test a **separate** fixture library against an in-process loopback HTTP server. Fixture builds use synthetic tokens only. `make release` builds the native unsigned file. Only use `duckdb -unsigned` in a trusted local session with artifacts you trust.
+
+## Credentials
+
+Inject environment variables through your host secret manager. Replace `FEISHU_` with `LARK_` for Lark. Grant the app or user access to the document as well as Sheets API permissions.
+
+- A nonblank `FEISHU_ACCESS_TOKEN` takes precedence. Supply a short-lived tenant or user token without the Bearer prefix. This mode never renews or falls back to app credentials.
+- For a custom app, unset the token and supply `FEISHU_APP_ID` and `FEISHU_APP_SECRET`. `FEISHU_SHEETS_SCOPE` defaults to `sheets:spreadsheet:readonly`. If the app has only the broader Sheets grant, explicitly set `sheets:spreadsheet`. This requests a broader token. Writes still require an explicit target.
+
+The [OAuth client credentials flow](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/authentication-management/access-token/tenant_access_token) uses fixed accounts hosts. One in-memory cache slot per site retains app credentials and a token in the process. Requests renew on demand before expiry (10% margin rounded down, capped at 60 seconds). HTTP 401 or API code 99991663 allows one reissue per GET. HTTP 403 fails immediately. Restart the host to remove cached credentials after rotation. This C API build does not register a DuckDB `CREATE SECRET` type.
+
+ SQL users share that process identity. Never load this build into a multi-user, untrusted SQL or restricted environment. HTTP uses fixed API hosts, no redirects or proxies. Document URLs may be logged in SQL history.
+
+```sql
+LOAD './build/lark.duckdb_extension';
+FROM lark_sheets('https://team.larksuite.com/sheets/TOKEN');
+FROM feishu_sheets('https://team.feishu.cn/sheets/TOKEN');
+-- Replace tab with the returned sheet_id. Row 1 is a header here.
+CREATE TEMP TABLE targets AS
+SELECT A AS store_id, B::DECIMAL(18,2) AS target
+FROM read_feishu_sheet('https://team.feishu.cn/sheets/TOKEN', 'tab!A2:B20');
+```
+
+Use `read_lark_sheet` for Lark. Both functions return VARCHAR columns named by their actual A1 letters. The first row is data. Use explicit casts for analysis. The `_raw` suffix on either reader requests Formula rendering and returns each non-null cell as JSON text. Regular reads request UnformattedValue. Source precision, formula evaluation and missing trailing cells depend on the API. No guarantee of restoring formatted IDs or cross-sheet formulas.
+
+## Header and type inference
+
+Use `read_feishu_sheet_auto(url, 'tab!A1:F20')` or `read_lark_sheet_auto(url, '@Sales!A1:F20')`. Both accept a sheet ID or an exact title prefixed with `@`. Include a bounded range. The first row always supplies names. Whitespace is trimmed, blanks use column letters, and ASCII case-insensitive collisions get `_2`, `_3`, etc. Headers with NUL or over 1024 trimmed bytes fail.
+
+Auto readers fetch the full rectangle during binding, even for DESCRIBE or LIMIT 0. They retain one snapshot per binding. Rebind prepared queries to see changes. The 32 MiB budget counts serialized non-null cells, not total memory. Use regular readers for streaming or headerless data.
+
+Types are BIGINT, DOUBLE, BOOLEAN, DATE (strict YYYY-MM-DD text) or VARCHAR. Mixed incompatible columns and all-null columns become VARCHAR. Numeric strings retain leading zeros. For exact money use the regular reader and cast to DECIMAL. Dates sent as serial numbers remain numeric.
+
+[Excel comparison](examples/excel.sql) joins a single snapshot to a local workbook with `excel`, `rusty_sheet` and `sheetreader`. Install the last two from community. Run in a fresh directory with a shared-string `targets.xlsx` and no existing `comparison.xlsx`. On Linux DuckDB 2.0.1, `sheetreader` rejected inline strings exported by `excel`. Use explicit reader functions. Keep third-party extensions in trusted environments.
+
+## Opt-in overwrite of a single range
+
+**This replaces existing data.** Use a trusted, dedicated DuckDB process and a disposable output range. Set `FEISHU_WRITE_URL` to an allowed spreadsheet link and `FEISHU_WRITE_RANGE` to the exact sheet ID rectangle, e.g. `tab!A1:B2`. Supply an editable document and an authorized token, or set `FEISHU_SHEETS_SCOPE` to `sheets:spreadsheet` for app mode. Use the `LARK_` equivalents and `write_lark_sheet` for Lark. Unset both destination variables when done. These checks match document ID and exact range and cannot isolate untrusted SQL users.
+
+Use `CALL write_feishu_sheet(url, area, payload)` once as a standalone statement. [Excel example](examples/writeback.sql) builds the third VARCHAR from an ordered query. The outer JSON array contains rows, with exactly one nonempty text or decimal value per cell. No nulls, booleans, nested cells, leading `=` after trimming, NUL, or exponent notation. Numbers allow 15 digits including the leading zero, excluding trailing fractional zeros. Use text for IDs. Maximum 5,000 rows, 100 columns, 50,000 characters per text cell and 1 MiB each for input JSON and encoded request. No append or splitting.
+
+Each executed table scan can write, including `EXPLAIN ANALYZE` or repeated execution. Never embed in joins or views. Plain binding does no I/O. DuckDB rollback cannot undo a remote change. There is no concurrent edit protection or automatic PUT retry. Success returns `updated_cells` and `revision` after receipt validation and an unformatted GET matching revision, coordinates and values. A timeout, conversion, concurrent edit or verification failure may leave the destination changed. Inspect it before any retry. Keep sensitive values out of query text and logs. Write tests use local fixtures only.
+
+[Feishu PUT](https://open.feishu.cn/document/server-docs/docs/sheets-v3/data-operation/write-data-to-a-single-range) · [Lark PUT](https://open.larksuite.com/document/server-docs/docs/sheets-v3/data-operation/write-data-to-a-single-range)
+
+## Limits
+
+Pass an HTTPS `/sheets/` link and `sheetID!A1:B10` with uppercase columns. Limits per scan are 512 columns, one million cells, column XFD and row 10000000. Each request covers at most 500 rows or 20000 cells. HTTP 413 and responses exceeding a 12 MiB local guard trigger row splitting. Other API errors fail explicitly. GET requests retry HTTP 429 at most twice. Short rows are padded with NULL. Missing rows, empty or changed ranges, or changed revisions abort the scan. A stable revision cannot guarantee snapshot isolation. Use a completed temporary table before publishing a report. Feishu reads have been tested with a short-lived token. Automated renewal uses local replay tests. Live Lark validation is pending.
+
+References: [Feishu](https://open.feishu.cn/document/server-docs/docs/sheets-v3/data-operation/reading-a-single-range), [Lark](https://open.larksuite.com/document/server-docs/docs/sheets-v3/data-operation/reading-a-single-range).
