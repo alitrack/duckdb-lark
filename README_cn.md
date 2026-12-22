@@ -10,11 +10,19 @@
 
 ## 多维表格只读预览
 
-在可信宿主注入具有目标多维表格及相应接口读取权限的 `FEISHU_ACCESS_TOKEN` 或 `LARK_ACCESS_TOKEN`。同一进程的 SQL 用户共享该身份。电子表格的应用凭据续期不适用于多维表格。
+在可信宿主注入具有目标多维表格及相应接口读取权限的 `FEISHU_ACCESS_TOKEN` 或 `LARK_ACCESS_TOKEN`。同一进程的 SQL 用户共享该身份。短期令牌优先且不会自动续期。也可以只配置 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`，国际站改用 `LARK_` 前缀。多维表格按查询需要分别申请 `base:table:read`、`base:field:read`、`base:view:read`、`base:record:read`，应用还需目标文档授权。
 
-用 `feishu_base_tables(url)` 查表名和表 ID，`feishu_base_fields(url, table_id)` 查字段，`read_feishu_base(url, table_id)` 读取记录。国际站使用 `lark_base_tables`、`lark_base_fields` 和 `read_lark_base`。只支持 `/base/` 直链。表 ID 由参数指定，链接中的视图筛选和查询参数会被忽略。所有列都是 VARCHAR。记录返回 `record_id` 和 JSON 文本 `fields`，可用 `fields->>'编号'` 提取字符串并[联查电子表格](examples/base.sql)。
+用 `feishu_base_tables(url)` 查表名和表 ID，`feishu_base_fields(url, table_id)` 查字段，`read_feishu_base(url, table_id)` 读取记录。国际站使用 `lark_base_tables`、`lark_base_fields` 和 `read_lark_base`。只支持 `/base/` 直链。表 ID 由参数指定，链接中的视图筛选和查询参数会被忽略。原始接口的列都是 VARCHAR。记录返回 `record_id` 和 JSON 文本 `fields`，可用 `fields->>'编号'` 提取字符串并[联查电子表格](examples/base.sql)。
 
-绑定阶段不联网。每页请求 100 项，每次扫描最多 1000 页，单次响应上限 12 MiB。超限、重复 ID、游标循环或返回的总数不一致会报错。跨页不保证一致快照。两站均以模拟服务验收，尚未实测线上多维表格。
+用 `feishu_base_views(url, table_id)` 查询视图，`read_feishu_base_view(url, table_id, view_id)` 每页显式传入视图 ID。视图不能代替访问控制。国际站把函数名里的 `feishu` 换成 `lark`。
+
+`read_feishu_base_auto(url, table_id)` 和 `read_feishu_base_view_auto(url, table_id, view_id)` 按字段定义展开。首列是 `record_id`，重名列加后缀。数字转 DOUBLE，复选框转 BOOLEAN，日期、创建时间和修改时间保留 BIGINT 毫秒。其余为 VARCHAR，复杂值保留 JSON 文本，缺失值返回 NULL。未知字段或类型不兼容会报错。精确金额请用原始接口显式转 DECIMAL。
+
+只有 `_auto` 在绑定时读取字段和记录，`DESCRIBE`、`LIMIT 0` 也会请求数据。上限为 512 个字段、含 ID 在内的 100 万个输出单元格、32 MiB 记录字段 JSON 和 ID。跨页编辑可能造成数据不一致。
+
+运行 `make e2e` 后，配置凭据和 `FEISHU_BASE_URL`、`FEISHU_BASE_TABLE`、`FEISHU_BASE_VIEW`，选一个非空小视图，在仓库根目录执行 `build/smoke live-base-feishu` 可只读验证，输出隐藏。国际站用 `LARK_` 和 `live-base-lark`。
+
+每页请求 100 项，每次扫描最多 1000 页，单次响应上限 12 MiB。超限、重复 ID、游标循环或返回的总数不一致会报错。跨页不保证一致快照。两站均以模拟服务验收，尚未实测线上多维表格。
 
 ## 电子表格凭据
 
@@ -23,7 +31,7 @@
 - 已有短期令牌时，设置 `FEISHU_ACCESS_TOKEN`，省略 Bearer 前缀。非空令牌优先，失效时不会自动换用应用身份。
 - 自建应用自动续期时，取消上述变量并设置 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`。`FEISHU_SHEETS_SCOPE` 默认只申请 `sheets:spreadsheet:readonly`。仅开通读写权限的应用可显式指定 `sheets:spreadsheet`。这会申请权限更大的令牌，仍需显式指定写入目标才能写表。
 
-每站在进程内存保留一组应用凭据和令牌。请求时按有效期的 10% 提前续期，取整秒，最多提前 60 秒。HTTP 401 或接口码 99991663 触发一次重新取令牌和重试，403 直接报错。轮换凭据后重启宿主清空缓存。当前 C API 版本没有注册 `CREATE SECRET` 类型。所有 SQL 共享进程身份，禁止用于不可信或多租户 SQL。链接可能进入 SQL 历史。
+每站在进程内存中分别缓存电子表格和四种多维表格权限对应的应用凭据与令牌。请求时按有效期的 10% 提前续期，取整秒，最多提前 60 秒。HTTP 401 或接口码 99991663 触发一次重新取令牌和重试，403 直接报错。轮换凭据后重启宿主清空缓存。当前 C API 版本没有注册 `CREATE SECRET` 类型。所有 SQL 共享进程身份，禁止用于不可信或多租户 SQL。链接可能进入 SQL 历史。
 
 ```sql
 LOAD './build/lark.duckdb_extension';

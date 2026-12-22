@@ -30,6 +30,12 @@ fn serve(mut socket: TcpStream, retried: &mut bool) {
         assert!(request[0].starts_with("GET "));
         let route = path.strip_prefix("/open-apis/bitable/v1/apps/").unwrap();
         match route {
+            "cn/tables/tblA/views?page_size=100" | "en/tables/tblA/views?page_size=100" => r#"{"items":[{"view_id":"vewA","view_name":"已发货","view_type":"grid"}],"has_more":false}"#,
+            "cn/tables/tblA/records?page_size=100&view_id=vewA" | "en/tables/tblA/records?page_size=100&view_id=vewA" => r#"{"items":[{"record_id":"rec1","fields":{"编号":"001"}}],"has_more":true,"page_token":"x+"}"#,
+            "cn/tables/tblA/records?page_size=100&view_id=vewA&page_token=x%2B" | "en/tables/tblA/records?page_size=100&view_id=vewA&page_token=x%2B" => r#"{"items":[{"record_id":"rec3","fields":{"编号":"003"}}],"has_more":false}"#,
+            "cn/tables/tblTyped/fields?page_size=100" | "en/tables/tblTyped/fields?page_size=100" => r#"{"items":[{"field_id":"a","field_name":"编号","type":1},{"field_id":"b","field_name":"金额","type":2},{"field_id":"c","field_name":"已付","type":7},{"field_id":"d","field_name":"日期","type":5},{"field_id":"e","field_name":"标签","type":4},{"field_id":"f","field_name":"record_id","type":1}],"has_more":false}"#,
+            "cn/tables/tblTyped/records?page_size=100" | "en/tables/tblTyped/records?page_size=100" => r#"{"items":[{"record_id":"rec4","fields":{"编号":"001","金额":2.5,"已付":true,"日期":1234567890000,"标签":["甲","乙"],"record_id":"own"}},{"record_id":"rec5","fields":{"编号":"002","金额":3}}],"has_more":false}"#,
+            "cn/tables/tblTyped/records?page_size=100&view_id=vewA" => r#"{"items":[{"record_id":"rec7","fields":{"编号":"007","金额":4}}],"has_more":false}"#,
             "cn/tables?page_size=100" | "en/tables?page_size=100" => r#"{"items":[{"table_id":"tblA","name":"订单","revision":4}],"has_more":false}"#,
             "cn/tables/tblA/fields?page_size=100" | "en/tables/tblA/fields?page_size=100" => r#"{"items":[{"field_id":"fldA","field_name":"编号","type":1}],"has_more":false}"#,
             "cn/tables/tblA/records?page_size=100" | "en/tables/tblA/records?page_size=100" => r#"{"items":[{"record_id":"rec1","fields":{"编号":"001","tags":["甲","乙"]}}],"has_more":true,"page_token":"x+y&z=1","total":2}"#,
@@ -108,6 +114,15 @@ fn main() {
     let base_cn = "'https://team.feishu.cn/base/cn?table=ignored'";
     let base_en = "'https://team.larksuite.com/base/en'";
     let cases=[
+ (true,format!("from feishu_base_views({base_cn},'tblA')"),"vewA,已发货,grid"),
+ (true,format!("from lark_base_views({base_en},'tblA')"),"vewA,已发货,grid"),
+ (true,format!("select record_id from read_feishu_base_view({base_cn},'tblA','vewA') order by 1"),"rec1\nrec3"),
+ (true,format!("select count(*) from read_lark_base_view({base_en},'tblA','vewA')"),"2"),
+ (false,format!("from read_feishu_base_view({base_cn},'tblA','v&filter=x')"),"invalid view ID"),
+ (true,format!("select record_id,编号,金额,已付,日期,标签->>1,record_id_2 from read_feishu_base_auto({base_cn},'tblTyped') order by 1"),"rec4,001,2.5,true,1234567890000,乙,own\nrec5,002,3.0,missing,missing,missing,missing"),
+ (true,format!("select typeof(编号),typeof(金额),typeof(已付),typeof(日期),typeof(标签) from read_lark_base_auto({base_en},'tblTyped') limit 1"),"VARCHAR,DOUBLE,BOOLEAN,BIGINT,VARCHAR"),
+ (true,format!("select 编号,金额 from read_feishu_base_view_auto({base_cn},'tblTyped','vewA')"),"007,4.0"),
+ (false,format!("from read_lark_base_auto({base_en},'tblA')"),"unknown Base field"),
  (true,format!("select b.record_id,s.实销 from read_feishu_base({base_cn},'tblA') b join read_feishu_sheet_auto({cn},'tab!A1:B3') s on (b.fields->>'编号')=s.编号 order by b.record_id"),"rec1,100\nrec2,200"),
  (true,format!("from feishu_base_tables({base_cn})"),"tblA,订单,4"),
  (true,format!("from lark_base_tables({base_en})"),"tblA,订单,4"),

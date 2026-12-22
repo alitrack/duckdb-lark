@@ -1,4 +1,4 @@
-//! One bounded cache per site in the trusted host. No background threads.
+//! Bounded caches per resource and site in the trusted host. No background threads.
 use reqwest::blocking::Client;
 use serde_json::Value;
 use std::{
@@ -25,10 +25,24 @@ struct Entry {
     token: Arc<String>,
     until: Instant,
 }
-static CACHE: [Mutex<Option<Entry>>; 2] = [Mutex::new(None), Mutex::new(None)];
+static CACHE: [Mutex<Option<Entry>>; 10] = [const { Mutex::new(None) }; 10];
+fn slot(app: &App, lark: bool) -> &'static Mutex<Option<Entry>> {
+    let resource = match app.scope.as_str() {
+        "base:table:read" => 1,
+        "base:field:read" => 2,
+        "base:view:read" => 3,
+        "base:record:read" => 4,
+        _ => 0,
+    };
+    &CACHE[2 * resource + lark as usize]
+}
 
 #[cfg(any(not(feature = "fixtures"), test))]
-fn select(lark: bool, get: impl Fn(&str) -> Option<String>) -> Result<Auth, String> {
+fn select(
+    lark: bool,
+    base: Option<&str>,
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<Auth, String> {
     let prefix = if lark { "LARK" } else { "FEISHU" };
     let field = |name: &str| get(&format!("{prefix}_{name}")).filter(|v| !v.trim().is_empty());
     if let Some(token) = field("ACCESS_TOKEN") {
@@ -37,10 +51,15 @@ fn select(lark: bool, get: impl Fn(&str) -> Option<String>) -> Result<Auth, Stri
     let (Some(id), Some(secret)) = (field("APP_ID"), field("APP_SECRET")) else {
         return Err(format!("set {prefix}_ACCESS_TOKEN or both {prefix}_APP_ID and {prefix}_APP_SECRET in the trusted host environment"));
     };
-    let scope = field("SHEETS_SCOPE").unwrap_or_else(|| READ.to_owned());
-    if !matches!(scope.as_str(), READ | FULL) {
-        return Err(format!("invalid {prefix}_SHEETS_SCOPE"));
-    }
+    let scope = if let Some(scope) = base {
+        scope.to_owned()
+    } else {
+        let scope = field("SHEETS_SCOPE").unwrap_or_else(|| READ.to_owned());
+        if !matches!(scope.as_str(), READ | FULL) {
+            return Err(format!("invalid {prefix}_SHEETS_SCOPE"));
+        }
+        scope
+    };
     let endpoint = if lark {
         "https://accounts.larksuite.com/oauth/v3/token"
     } else {
@@ -59,17 +78,19 @@ fn select(lark: bool, get: impl Fn(&str) -> Option<String>) -> Result<Auth, Stri
 }
 impl Auth {
     #[cfg(not(feature = "fixtures"))]
-    pub fn load(lark: bool) -> Result<Self, String> {
-        select(lark, |k| std::env::var(k).ok())
+    pub fn load(lark: bool, base: Option<&str>) -> Result<Self, String> {
+        select(lark, base, |k| std::env::var(k).ok())
     }
     #[cfg(feature = "fixtures")]
-    pub fn fixture(lark: bool, origin: &str) -> Self {
+    pub fn fixture(lark: bool, origin: &str, base: Option<&str>) -> Self {
         if std::env::var("LARK_FIXTURE_OAUTH").as_deref() == Ok("yes") {
             Self::Managed(
                 Arc::new(App {
                     id: "fixture-id".into(),
                     secret: "fixture-secret".into(),
-                    scope: if std::env::var("LARK_FIXTURE_WRITE_SCOPE").as_deref() == Ok("yes") {
+                    scope: if let Some(scope) = base {
+                        scope
+                    } else if std::env::var("LARK_FIXTURE_WRITE_SCOPE").as_deref() == Ok("yes") {
                         FULL
                     } else {
                         READ
@@ -91,7 +112,7 @@ impl Auth {
         }
     }
     pub fn check_write_scope(&self) -> Result<(), String> {
-        if matches!(self,Self::Managed(app,_) if app.scope==READ) {
+        if matches!(self,Self::Managed(app,_) if app.scope!=FULL) {
             return Err("write requires sheets:spreadsheet scope".into());
         }
         Ok(())
@@ -100,7 +121,7 @@ impl Auth {
         match self {
             Self::Fixed(t) => Ok(t.clone()),
             Self::Managed(app, lark) => {
-                let mut slot = CACHE[*lark as usize]
+                let mut slot = slot(app, *lark)
                     .lock()
                     .map_err(|_| "OAuth cache unavailable")?;
                 if let Some(e) = slot
@@ -119,10 +140,10 @@ impl Auth {
     }
     // Late failures must not evict a newer token from another scan.
     pub fn reject(&self, used: &Arc<String>) -> bool {
-        let Self::Managed(_, lark) = self else {
+        let Self::Managed(app, lark) = self else {
             return false;
         };
-        if let Ok(mut slot) = CACHE[*lark as usize].lock() {
+        if let Ok(mut slot) = slot(app, *lark).lock() {
             if slot.as_ref().is_some_and(|e| Arc::ptr_eq(used, &e.token)) {
                 *slot = None;
             }
@@ -193,8 +214,34 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn base_scope_isolation() {
+        let mut slots = std::collections::HashSet::new();
+        for lark in [false, true] {
+            for scope in [
+                "base:table:read",
+                "base:field:read",
+                "base:view:read",
+                "base:record:read",
+            ] {
+                let auth = select(lark, Some(scope), |k| match k.split_once('_')?.1 {
+                    "APP_ID" | "APP_SECRET" => Some("fixture".to_owned()),
+                    "SHEETS_SCOPE" => Some(FULL.to_owned()),
+                    _ => None,
+                })
+                .unwrap();
+                assert!(auth.check_write_scope().is_err());
+                let Auth::Managed(app, site) = auth else {
+                    panic!()
+                };
+                assert_eq!(app.scope, scope);
+                assert!(slots.insert(std::ptr::from_ref(slot(&app, site))));
+            }
+        }
+        assert_eq!(slots.len(), 8);
+    }
+    #[test]
     fn stale_failure_keeps_new_token() {
-        let auth = select(false, |k| {
+        let auth = select(false, None, |k| {
             matches!(k, "FEISHU_APP_ID" | "FEISHU_APP_SECRET").then(|| "test".into())
         })
         .unwrap();
@@ -233,14 +280,14 @@ mod tests {
             "FEISHU_APP_ID" | "FEISHU_APP_SECRET" => Some("test".into()),
             _ => None,
         };
-        assert!(matches!(select(false, get), Ok(Auth::Fixed(_))));
-        assert!(select(true, get).is_err());
-        assert!(select(false, |k| (k == "FEISHU_APP_ID").then(|| "id".into())).is_err());
+        assert!(matches!(select(false, None, get), Ok(Auth::Fixed(_))));
+        assert!(select(true, None, get).is_err());
+        assert!(select(false, None, |k| (k == "FEISHU_APP_ID").then(|| "id".into())).is_err());
     }
     #[test]
     fn scopes() {
         for (scope, ok) in [(READ, true), (FULL, true), ("drive:drive", false)] {
-            let selected = select(false, |k| match k {
+            let selected = select(false, None, |k| match k {
                 "FEISHU_SHEETS_SCOPE" => Some(scope.into()),
                 "FEISHU_APP_ID" | "FEISHU_APP_SECRET" => Some("test".into()),
                 _ => None,

@@ -20,12 +20,22 @@ enum Kind {
     Tables,
     Fields,
     Records,
+    Views,
 }
 impl Kind {
+    fn scope(self) -> &'static str {
+        match self {
+            Self::Tables => "base:table:read",
+            Self::Fields => "base:field:read",
+            Self::Records => "base:record:read",
+            Self::Views => "base:view:read",
+        }
+    }
     fn columns(self) -> &'static [&'static str] {
         match self {
             Self::Tables => &["table_id", "name", "revision"],
             Self::Fields => &["field_id", "field_name", "field_type"],
+            Self::Views => &["view_id", "view_name", "view_type"],
             Self::Records => &["record_id", "fields"],
         }
     }
@@ -59,6 +69,10 @@ impl Kind {
                         .to_string(),
                 ));
             }
+            Self::Views => {
+                row.push(Some(text("view_name")?));
+                row.push(Some(text("view_type")?));
+            }
             Self::Records => {
                 if !item["fields"].is_object() {
                     return Err("invalid Base fields".into());
@@ -76,6 +90,7 @@ struct Plan {
     lark: bool,
     kind: Kind,
     path: String,
+    view: Option<String>,
 }
 unsafe fn bind_plan(b: &BindInfo, lark: bool, kind: Kind) -> Result<Plan, String> {
     let arg = |i| {
@@ -83,24 +98,73 @@ unsafe fn bind_plan(b: &BindInfo, lark: bool, kind: Kind) -> Result<Plan, String
             .as_str()
             .map_err(|_| "expected a non-null string")
     };
-    let app = site::base(&arg(0)?, lark)?;
-    let mut path = format!("/open-apis/bitable/v1/apps/{app}/tables");
-    if !matches!(kind, Kind::Tables) {
-        let id = arg(1)?;
-        if !valid_id(&id) {
-            return Err("invalid table ID".into());
-        }
-        let suffix = if matches!(kind, Kind::Fields) {
-            "fields"
-        } else {
-            "records"
-        };
-        path.push_str(&format!("/{id}/{suffix}"));
-    }
+    let url = arg(0)?;
+    let table = if b.parameter_count() > 1 {
+        Some(arg(1)?)
+    } else {
+        None
+    };
+    let view = if b.parameter_count() == 3 {
+        Some(arg(2)?)
+    } else {
+        None
+    };
+    let plan = Plan::new(lark, kind, &url, table.as_deref(), view.as_deref())?;
     for name in kind.columns() {
         b.add_result_column(name, TypeId::Varchar);
     }
-    Ok(Plan { lark, kind, path })
+    Ok(plan)
+}
+impl Plan {
+    fn new(
+        lark: bool,
+        kind: Kind,
+        url: &str,
+        table: Option<&str>,
+        view: Option<&str>,
+    ) -> Result<Self, String> {
+        let app = site::base(url, lark)?;
+        let mut path = format!("/open-apis/bitable/v1/apps/{app}/tables");
+        if !matches!(kind, Kind::Tables) {
+            let id = table.filter(|s| valid_id(s)).ok_or("invalid table ID")?;
+            let suffix = match kind {
+                Kind::Fields => "fields",
+                Kind::Views => "views",
+                _ => "records",
+            };
+            path.push_str(&format!("/{id}/{suffix}"));
+        }
+        if view.is_some_and(|v| !valid_id(v)) {
+            return Err("invalid view ID".into());
+        }
+        Ok(Self {
+            lark,
+            kind,
+            path,
+            view: view.map(str::to_owned),
+        })
+    }
+    fn open(&self) -> Result<Reader, String> {
+        Ok(Reader {
+            api: Api::base(self.lark, self.kind.scope())?,
+            kind: self.kind,
+            path: self.path.clone(),
+            view: self.view.clone(),
+            pages: Pages::default(),
+        })
+    }
+}
+pub fn typed_readers(
+    lark: bool,
+    url: &str,
+    table: &str,
+    view: Option<&str>,
+) -> Result<(Reader, Reader), String> {
+    let records = Plan::new(lark, Kind::Records, url, Some(table), view)?;
+    Ok((
+        Plan::new(lark, Kind::Fields, url, Some(table), None)?.open()?,
+        records.open()?,
+    ))
 }
 #[derive(Default)]
 struct Pages {
@@ -164,6 +228,7 @@ pub struct Reader {
     api: Api,
     kind: Kind,
     path: String,
+    view: Option<String>,
     pages: Pages,
 }
 impl Reader {
@@ -173,6 +238,9 @@ impl Reader {
         }
         let mut query = url::form_urlencoded::Serializer::new(String::new());
         query.append_pair("page_size", &PAGE_SIZE.to_string());
+        if let Some(view) = &self.view {
+            query.append_pair("view_id", view);
+        }
         if let Some(token) = &self.pages.cursor {
             query.append_pair("page_token", token);
         }
@@ -194,16 +262,11 @@ quack_rs::table_init_callback!(init, |info| {
             ctx.set_error("missing Base plan");
             return;
         };
-        match Api::base(plan.lark) {
-            Ok(api) => FfiInitData::<State>::set(
+        match plan.open() {
+            Ok(reader) => FfiInitData::<State>::set(
                 info,
                 State {
-                    reader: Source::Base(Reader {
-                        api,
-                        kind: plan.kind,
-                        path: plan.path.clone(),
-                        pages: Pages::default(),
-                    }),
+                    reader: Source::Base(reader),
                     rows: vec![],
                     offset: 0,
                 },
@@ -231,21 +294,27 @@ binder!(cn_fields, false, Fields);
 binder!(en_fields, true, Fields);
 binder!(cn_records, false, Records);
 binder!(en_records, true, Records);
+binder!(en_views, true, Views);
+binder!(cn_views, false, Views);
 pub unsafe fn register(con: &Connection) -> Result<(), ExtensionError> {
-    for (name, bind, table) in [
+    for (name, bind, arity) in [
         (
             "feishu_base_tables",
             cn_tables as unsafe extern "C" fn(libduckdb_sys::duckdb_bind_info),
-            false,
+            1,
         ),
-        ("lark_base_tables", en_tables, false),
-        ("feishu_base_fields", cn_fields, true),
-        ("lark_base_fields", en_fields, true),
-        ("read_feishu_base", cn_records, true),
-        ("read_lark_base", en_records, true),
+        ("lark_base_tables", en_tables, 1),
+        ("feishu_base_fields", cn_fields, 2),
+        ("lark_base_fields", en_fields, 2),
+        ("feishu_base_views", cn_views, 2),
+        ("lark_base_views", en_views, 2),
+        ("read_feishu_base", cn_records, 2),
+        ("read_lark_base", en_records, 2),
+        ("read_feishu_base_view", cn_records, 3),
+        ("read_lark_base_view", en_records, 3),
     ] {
-        let mut f = TableFunctionBuilder::new(name).param(TypeId::Varchar);
-        if table {
+        let mut f = TableFunctionBuilder::new(name);
+        for _ in 0..arity {
             f = f.param(TypeId::Varchar);
         }
         con.register_table(f.bind(bind).init(init).scan(crate::scan))?;

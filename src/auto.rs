@@ -1,4 +1,5 @@
 //! Opt-in header and type inference over a single bounded bind-time snapshot.
+mod base;
 use crate::{
     range,
     sheets::{Plan, Reader},
@@ -186,7 +187,7 @@ fn fetch(lark: bool, link: &str, area: &str) -> Result<Snapshot, String> {
     Ok(Snapshot { cols, len })
 }
 macro_rules! bind {
-    ($name:ident,$lark:expr) => {
+    ($name:ident,$lark:expr,$base:expr) => {
         quack_rs::table_bind_callback!($name, |info| {
             unsafe {
                 let b = BindInfo::new(info);
@@ -195,7 +196,18 @@ macro_rules! bind {
                         .as_str()
                         .map_err(|_| "expected a non-null string".to_owned())
                 };
-                match param(0).and_then(|url| fetch($lark, &url, &param(1)?)) {
+                match param(0).and_then(|url| {
+                    if $base {
+                        let view = if b.parameter_count() == 3 {
+                            Some(param(2)?)
+                        } else {
+                            None
+                        };
+                        base::fetch($lark, &url, &param(1)?, view.as_deref())
+                    } else {
+                        fetch($lark, &url, &param(1)?)
+                    }
+                }) {
                     Ok(s) => {
                         for c in &s.cols {
                             b.add_result_column(
@@ -218,8 +230,10 @@ macro_rules! bind {
         });
     };
 }
-bind!(feishu, false);
-bind!(lark, true);
+bind!(feishu, false, false);
+bind!(lark, true, false);
+bind!(cn_base, false, true);
+bind!(en_base, true, true);
 quack_rs::table_init_callback!(init, |info| {
     unsafe {
         InitInfo::new(info).set_max_threads(1);
@@ -263,21 +277,23 @@ quack_rs::table_scan_callback!(scan, |info, output| {
     }
 });
 pub unsafe fn register(con: &Connection) -> Result<(), ExtensionError> {
-    for (name, binder) in [
+    for (name, binder, arity) in [
         (
             "read_feishu_sheet_auto",
             feishu as unsafe extern "C" fn(libduckdb_sys::duckdb_bind_info),
+            2,
         ),
-        ("read_lark_sheet_auto", lark),
+        ("read_lark_sheet_auto", lark, 2),
+        ("read_feishu_base_auto", cn_base, 2),
+        ("read_lark_base_auto", en_base, 2),
+        ("read_feishu_base_view_auto", cn_base, 3),
+        ("read_lark_base_view_auto", en_base, 3),
     ] {
-        con.register_table(
-            TableFunctionBuilder::new(name)
-                .param(TypeId::Varchar)
-                .param(TypeId::Varchar)
-                .bind(binder)
-                .init(init)
-                .scan(scan),
-        )?;
+        let mut f = TableFunctionBuilder::new(name);
+        for _ in 0..arity {
+            f = f.param(TypeId::Varchar);
+        }
+        con.register_table(f.bind(binder).init(init).scan(scan))?;
     }
     Ok(())
 }

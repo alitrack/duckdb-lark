@@ -5,10 +5,12 @@ use std::{
 };
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
-    let site = match args.next().as_deref() {
+    let mode = args.next();
+    let base = mode.as_deref().is_some_and(|m| m.starts_with("live-base-"));
+    let site = match mode.as_deref() {
         None => None,
-        Some("live-feishu") => Some("feishu"),
-        Some("live-lark") => Some("lark"),
+        Some("live-feishu" | "live-base-feishu") => Some("feishu"),
+        Some("live-lark" | "live-base-lark") => Some("lark"),
         _ => return ExitCode::FAILURE,
     };
     if args.next().is_some() {
@@ -22,7 +24,7 @@ fn main() -> ExitCode {
         .unwrap()
         .replace('\\', "/")
         .replace('\'', "''");
-    let mut sql = format!("LOAD '{file}'; SELECT IF(count(distinct function_name)=16, 'PASS', error('missing functions')) FROM duckdb_functions() WHERE function_name IN ('lark_sheets','feishu_sheets','read_lark_sheet','read_feishu_sheet','read_lark_sheet_raw','read_feishu_sheet_raw','read_lark_sheet_auto','read_feishu_sheet_auto','write_feishu_sheet','write_lark_sheet','feishu_base_tables','lark_base_tables','feishu_base_fields','lark_base_fields','read_feishu_base','read_lark_base');");
+    let mut sql = format!("LOAD '{file}'; SELECT IF(count(distinct function_name)=24, 'PASS', error('missing functions')) FROM duckdb_functions() WHERE function_name IN ('lark_sheets','feishu_sheets','read_lark_sheet','read_feishu_sheet','read_lark_sheet_raw','read_feishu_sheet_raw','read_lark_sheet_auto','read_feishu_sheet_auto','write_feishu_sheet','write_lark_sheet','feishu_base_tables','lark_base_tables','feishu_base_fields','lark_base_fields','read_feishu_base','read_lark_base','feishu_base_views','lark_base_views','read_feishu_base_view','read_lark_base_view','read_feishu_base_auto','read_lark_base_auto','read_feishu_base_view_auto','read_lark_base_view_auto');");
     if let Some(name) = site {
         let key = name.to_ascii_uppercase();
         let present =
@@ -31,20 +33,40 @@ fn main() -> ExitCode {
             eprintln!("Missing {key} access token or app credentials");
             return ExitCode::FAILURE;
         }
-        for suffix in ["SHEET_URL", "SHEET_RANGE"] {
+        let required: &[&str] = if base {
+            &["BASE_URL", "BASE_TABLE", "BASE_VIEW"]
+        } else {
+            &["SHEET_URL", "SHEET_RANGE"]
+        };
+        for suffix in required {
             let var = format!("{key}_{suffix}");
             if env::var(&var).unwrap_or_default().trim().is_empty() {
                 eprintln!("Missing {var}");
                 return ExitCode::FAILURE;
             }
         }
-        sql.push_str(&format!("SELECT IF(count(*)>0, 'PASS', error('no sheets')) FROM {name}_sheets(getenv('{key}_SHEET_URL')); SELECT IF(count(*)>0, 'PASS', error('no rows')) FROM read_{name}_sheet(getenv('{key}_SHEET_URL'), getenv('{key}_SHEET_RANGE'));"));
+        if base {
+            let url = format!("getenv('{key}_BASE_URL')");
+            let table = format!("getenv('{key}_BASE_TABLE')");
+            let view = format!("getenv('{key}_BASE_VIEW')");
+            sql.push_str(&format!("SELECT IF(count(*)=1,'PASS',error('table not found')) FROM {name}_base_tables({url}) WHERE table_id={table};
+                SELECT IF(count(*)=1,'PASS',error('view not found')) FROM {name}_base_views({url},{table}) WHERE view_id={view};
+                SELECT IF(count(*)>0,'PASS',error('empty view')) FROM read_{name}_base_view_auto({url},{table},{view});"));
+        } else {
+            sql.push_str(&format!("SELECT IF(count(*)>0, 'PASS', error('no sheets')) FROM {name}_sheets(getenv('{key}_SHEET_URL')); SELECT IF(count(*)>0, 'PASS', error('no rows')) FROM read_{name}_sheet(getenv('{key}_SHEET_URL'), getenv('{key}_SHEET_RANGE'));"));
+        }
     }
     let output = Command::new(env::var_os("DUCKDB").unwrap_or_else(|| "duckdb".into()))
         .args(["-unsigned", "-batch", "-list", "-noheader", "-c", &sql])
         .output()
         .expect("DuckDB CLI required");
-    let expected = if site.is_some() { 3 } else { 1 };
+    let expected = if base {
+        4
+    } else if site.is_some() {
+        3
+    } else {
+        1
+    };
     if !output.status.success()
         || !String::from_utf8_lossy(&output.stdout)
             .lines()

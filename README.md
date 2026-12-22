@@ -17,7 +17,7 @@ Use a current stable Rust toolchain, Make and the DuckDB CLI. Run `make check e2
 
 ## Read-only Base (Bitable) preview
 
-Use a direct `/base/` link and a host-provided `FEISHU_ACCESS_TOKEN` or `LARK_ACCESS_TOKEN` with read access to the Base and the corresponding table, field and record APIs. The Sheets app credential flow cannot renew a Base token. SQL users share the host identity. Only query trusted documents in trusted sessions.
+Use a direct `/base/` link and a host-provided `FEISHU_ACCESS_TOKEN` or `LARK_ACCESS_TOKEN` with read access to the Base and the corresponding table, field and record APIs. A fixed token takes precedence and is never refreshed. Alternatively supply `FEISHU_APP_ID` and `FEISHU_APP_SECRET` (or the Lark equivalents). App mode requests `base:table:read`, `base:field:read`, `base:view:read` or `base:record:read` separately on demand. Grant the permissions used by your queries and share the document with the identity. The Sheets scope setting does not affect Base. SQL users share the host identity. Only query trusted documents in trusted sessions.
 
 ```sql
 SELECT * FROM feishu_base_tables('https://team.feishu.cn/base/example');
@@ -26,9 +26,21 @@ SELECT record_id, fields->>'编号' AS sku, fields->>'$.tags[1]' AS tag
 FROM read_feishu_base('https://team.feishu.cn/base/example', 'tblA');
 ```
 
-For Lark, use `lark_base_tables`, `lark_base_fields` and `read_lark_base` with a `larksuite.com` link. Replace the example link and table ID with your own. The explicit table ID selects the table. Link query parameters and view filters are ignored. Wiki links are unsupported. All outputs are VARCHAR. Tables return `table_id, name, revision`, fields return `field_id, field_name, field_type`, and records return `record_id, fields` with the field map as JSON text. See [the Sheets join](examples/base.sql).
+For Lark, use `lark_base_tables`, `lark_base_fields` and `read_lark_base` with a `larksuite.com` link. Replace the example link and table ID with your own. The explicit table ID selects the table. Link query parameters are ignored. Wiki links are unsupported. Raw outputs are VARCHAR. Tables return `table_id, name, revision`, fields return `field_id, field_name, field_type`, and records return `record_id, fields` with the field map as JSON text. See [the Sheets join](examples/base.sql).
 
-Binding is offline. Scans request 100 items per page, up to 1,000 pages and 12 MiB per response. Missing pagination metadata, duplicate IDs, repeated cursors and inconsistent reported totals abort the scan. Materialize before reporting because concurrent edits can still change values across pages. Base coverage uses HTTP fixtures, with live tenants unverified.
+Use `feishu_base_views(url, table_id)` to list `view_id`, `view_name` and `view_type`. Pass a view ID explicitly to `read_feishu_base_view(url, table_id, view_id)` for JSON records. The client sends `view_id` on every page. A view is not an access control boundary. Replace `feishu` with `lark` for the international site.
+
+```sql
+SELECT * FROM feishu_base_views('https://team.feishu.cn/base/example', 'tblA');
+SELECT * FROM read_feishu_base_auto('https://team.feishu.cn/base/example', 'tblA');
+SELECT * FROM read_feishu_base_view_auto('https://team.feishu.cn/base/example', 'tblA', 'vewA');
+```
+
+Only `_auto` functions fetch data during binding, even for `DESCRIBE` and `LIMIT 0`. Base auto reads table fields and records, including the record ID as the first column. It maps numbers to DOUBLE, checkboxes to BOOLEAN, dates and creation/modification timestamps to BIGINT milliseconds. Other fields use VARCHAR, with arrays and objects encoded as JSON. Missing values become NULL. Names use the Sheets header rules with `record_id` reserved. Unknown fields and incompatible values fail. Use raw JSON and explicit DECIMAL casts for exact amounts. Limits are 512 fields, one million output cells including IDs and 32 MiB of serialized record fields plus IDs. These are payload limits, not memory guarantees.
+
+After `make e2e`, set the host credentials and `FEISHU_BASE_URL`, `FEISHU_BASE_TABLE`, `FEISHU_BASE_VIEW` for a small nonempty view. Run `build/smoke live-base-feishu` from the repository root to verify discovery and typed reading without printing results. For Lark use `LARK_` and `live-base-lark`.
+
+Scans request 100 items per page, up to 1,000 pages and 12 MiB per response. Missing items, a missing `has_more` flag, a missing required cursor, duplicate IDs, repeated cursors and inconsistent reported totals abort the scan. Materialize before reporting because concurrent edits can still change values across pages. Base coverage uses HTTP fixtures, with live tenants unverified.
 
 ## Sheets credentials
 
@@ -37,7 +49,7 @@ Inject environment variables through your host secret manager. Replace `FEISHU_`
 - A nonblank `FEISHU_ACCESS_TOKEN` takes precedence. Supply a short-lived tenant or user token without the Bearer prefix. This mode never renews or falls back to app credentials.
 - For a custom app, unset the token and supply `FEISHU_APP_ID` and `FEISHU_APP_SECRET`. `FEISHU_SHEETS_SCOPE` defaults to `sheets:spreadsheet:readonly`. If the app has only the broader Sheets grant, explicitly set `sheets:spreadsheet`. This requests a broader token. Writes still require an explicit target.
 
-The [OAuth client credentials flow](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/authentication-management/access-token/tenant_access_token) uses fixed accounts hosts. One in-memory cache slot per site retains app credentials and a token in the process. Requests renew on demand before expiry (10% margin rounded down, capped at 60 seconds). HTTP 401 or API code 99991663 allows one reissue per GET. HTTP 403 fails immediately. Restart the host to remove cached credentials after rotation. This C API build does not register a DuckDB `CREATE SECRET` type.
+The [OAuth client credentials flow](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/authentication-management/access-token/tenant_access_token) uses fixed accounts hosts. Each site has one Sheets cache slot and four separate Base slots. Each populated slot retains app credentials and its token in process memory. Requests renew on demand before expiry (10% margin rounded down, capped at 60 seconds). HTTP 401 or API code 99991663 allows one reissue per GET. HTTP 403 fails immediately. Restart the host to remove cached credentials after rotation. This C API build does not register a DuckDB `CREATE SECRET` type.
 
  SQL users share that process identity. Never load this build into a multi-user, untrusted SQL or restricted environment. HTTP uses fixed API hosts, no redirects or proxies. Document URLs may be logged in SQL history.
 

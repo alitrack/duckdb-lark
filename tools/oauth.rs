@@ -17,7 +17,18 @@ fn case(mode: &str, expected: &[&str], failure: Option<&str>) {
         .unwrap()
         .replace('\\', "/")
         .replace('\'', "''");
-    let query = "select title from feishu_sheets('https://team.feishu.cn/sheets/cn');";
+    let query = match mode {
+        "base" | "base-renew" | "base-scope" => {
+            "select name from feishu_base_tables('https://team.feishu.cn/base/cn');"
+        }
+        "base-auto" => {
+            "select label from read_lark_base_auto('https://team.larksuite.com/base/en','tbl');"
+        }
+        "base-views" => {
+            "select view_name from lark_base_views('https://team.larksuite.com/base/en','tbl');"
+        }
+        _ => "select title from feishu_sheets('https://team.feishu.cn/sheets/cn');",
+    };
     let second = if mode == "sites" {
         "select title from lark_sheets('https://team.larksuite.com/sheets/en');"
     } else {
@@ -79,11 +90,19 @@ fn case(mode: &str, expected: &[&str], failure: Option<&str>) {
             let mut bytes = vec![0; n];
             input.read_exact(&mut bytes).unwrap();
             let form = String::from_utf8(bytes).unwrap();
+            let scope = match mode {
+                "base" | "base-renew" | "base-scope" => "base:table:read",
+                "base-views" => "base:view:read",
+                "base-auto" if issued == 1 => "base:field:read",
+                "base-auto" => "base:record:read",
+                _ => "sheets:spreadsheet:readonly",
+            };
+            let encoded = format!("scope={}", scope.replace(':', "%3A"));
             for field in [
                 "grant_type=client_credentials",
                 "client_id=fixture-id",
                 "client_secret=fixture-secret",
-                "scope=sheets%3Aspreadsheet%3Areadonly",
+                &encoded,
             ] {
                 assert!(form.split('&').any(|s| s == field), "missing {field}");
             }
@@ -92,13 +111,48 @@ fn case(mode: &str, expected: &[&str], failure: Option<&str>) {
             } else {
                 3600
             };
+            let scope = if mode == "base-scope" {
+                "sheets:spreadsheet:readonly"
+            } else {
+                scope
+            };
             if mode == "invalid" {
                 r#"{"code":20068,"msg":"private-marker"}"#.into()
             } else {
                 format!(
-                    r#"{{"code":0,"access_token":"synthetic-{issued}","expires_in":{ttl},"token_type":"Bearer","scope":"sheets:spreadsheet:readonly"}}"#
+                    r#"{{"code":0,"access_token":"synthetic-{issued}","expires_in":{ttl},"token_type":"Bearer","scope":"{scope}"}}"#
                 )
             }
+        } else if mode.starts_with("base") {
+            let (path, token, item) = match mode {
+                "base-auto" if events.iter().filter(|&&e| e == "GET").count() % 2 == 0 => (
+                    "en/tables/tbl/fields",
+                    1,
+                    r#"{"field_id":"fld","field_name":"label","type":1}"#,
+                ),
+                "base-auto" => (
+                    "en/tables/tbl/records",
+                    2,
+                    r#"{"record_id":"rec","fields":{"label":"OK"}}"#,
+                ),
+                "base-views" => (
+                    "en/tables/tbl/views",
+                    1,
+                    r#"{"view_id":"vew","view_name":"OK","view_type":"grid"}"#,
+                ),
+                _ => ("cn/tables", issued, r#"{"table_id":"tbl","name":"OK"}"#),
+            };
+            assert!(lines[0].starts_with(&format!(
+                "GET /open-apis/bitable/v1/apps/{path}?page_size=100 "
+            )));
+            assert!(lines.iter().any(
+                |l| l.eq_ignore_ascii_case(&format!("authorization: Bearer synthetic-{token}"))
+            ));
+            events.push("GET");
+            if mode == "base-renew" && issued == 1 {
+                status = "401 Unauthorized";
+            }
+            format!(r#"{{"code":0,"data":{{"has_more":false,"items":[{item}]}}}}"#)
         } else {
             let doc = if mode == "sites" && !events.is_empty() && events.contains(&"GET") {
                 "en"
@@ -158,6 +212,19 @@ fn case(mode: &str, expected: &[&str], failure: Option<&str>) {
     println!("PASS OAuth {mode} {events:?}");
 }
 fn main() {
+    case("base", &["POST", "GET", "GET"], None);
+    case("base-views", &["POST", "GET", "GET"], None);
+    case(
+        "base-auto",
+        &["POST", "GET", "POST", "GET", "GET", "GET"],
+        None,
+    );
+    case("base-renew", &["POST", "GET", "POST", "GET", "GET"], None);
+    case(
+        "base-scope",
+        &["POST"],
+        Some("unexpected OAuth token type or scope"),
+    );
     case("sites", &["POST", "GET", "POST", "GET"], None);
     case("code", &["POST", "GET", "POST", "GET", "GET"], None);
     case("scope", &["POST", "GET"], Some("99991672"));

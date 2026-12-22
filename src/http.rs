@@ -19,12 +19,12 @@ pub struct Api {
 }
 impl Api {
     pub fn new(lark: bool) -> Result<Self, String> {
-        Self::connect(lark, false)
+        Self::connect(lark, None)
     }
-    pub fn base(lark: bool) -> Result<Self, String> {
-        Self::connect(lark, true)
+    pub fn base(lark: bool, scope: &'static str) -> Result<Self, String> {
+        Self::connect(lark, Some(scope))
     }
-    fn connect(lark: bool, base: bool) -> Result<Self, String> {
+    fn connect(lark: bool, base: Option<&str>) -> Result<Self, String> {
         #[cfg(not(feature = "fixtures"))]
         let (origin, auth) = (
             if lark {
@@ -33,21 +33,7 @@ impl Api {
                 "https://open.feishu.cn"
             }
             .to_owned(),
-            if base {
-                // The Sheets app-token flow does not request Base permissions.
-                let key = if lark {
-                    "LARK_ACCESS_TOKEN"
-                } else {
-                    "FEISHU_ACCESS_TOKEN"
-                };
-                let token = std::env::var(key)
-                    .ok()
-                    .filter(|t| !t.trim().is_empty())
-                    .ok_or_else(|| format!("Base requires {key} in the trusted host"))?;
-                Auth::Fixed(token.into())
-            } else {
-                Auth::load(lark)?
-            },
+            Auth::load(lark, base)?,
         );
         #[cfg(feature = "fixtures")]
         let (origin, auth) = {
@@ -56,7 +42,7 @@ impl Api {
                 .and_then(|s| s.parse::<u16>().ok())
                 .ok_or("fixture port missing")?;
             let origin = format!("http://127.0.0.1:{port}");
-            let auth = Auth::fixture(lark, &origin);
+            let auth = Auth::fixture(lark, &origin, base);
             (origin, auth)
         };
         let client = Client::builder()
@@ -66,7 +52,7 @@ impl Api {
             .timeout(Duration::from_secs(20))
             .build()
             .map_err(|_| {
-                if base {
+                if base.is_some() {
                     "cannot initialize Base client"
                 } else {
                     "cannot initialize Sheets client"
