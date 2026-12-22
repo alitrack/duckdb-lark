@@ -52,6 +52,31 @@ After `make e2e`, set the host credentials and `FEISHU_BASE_URL`, `FEISHU_BASE_T
 
 Scans request 100 items per page, up to 1,000 pages and 12 MiB per response. Missing items, a missing `has_more` flag, a missing required cursor, duplicate IDs, repeated cursors and inconsistent reported totals abort the scan. Materialize before reporting because concurrent edits can still change values across pages. Base coverage uses HTTP fixtures, with live tenants unverified.
 
+### Server-side record search
+
+`search_feishu_base(url, table_id, options)` returns `record_id` and `fields` JSON text. `search_feishu_base_auto` reads field metadata and returns typed columns after `record_id`, in the requested order. Use `search_lark_base` and `search_lark_base_auto` for Lark. Grant `base:record:read` and, for typed searches, `base:field:read`. Only the explicit options are sent to the server. SQL `WHERE`, projections and `ORDER BY` still run in DuckDB.
+
+```sql
+SELECT record_id, "金额", "编号"
+FROM search_feishu_base_auto('https://team.feishu.cn/base/example', 'tblA',
+  '{"field_names":["金额","编号"],
+    "filter":{"conjunction":"and","conditions":[
+      {"field_name":"状态","operator":"is","value":["已付"]}]},
+    "sort":[{"field_name":"金额","desc":true}]}')
+ORDER BY "金额" DESC;
+```
+
+Pass a nonempty JSON object up to 64 KiB. Supported [Bitable v1 search](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/bitable-v1/app-table-record/search) options are optional individually.
+
+- `field_names` selects 1–512 unique names. Extra response fields fail the query. With no projection, typed search uses the table schema. Complex values including rich text arrays remain JSON text.
+- `filter` accepts one `and` or `or` group of 1–50 conditions. Use `field_name`, `operator` and a nonempty string array `value` for `is`, `isNot`, `contains`, `doesNotContain`, `isGreater`, `isGreaterEqual`, `isLess`, `isLessEqual`, `like` or `in`. Omit values or supply `[]` for `isEmpty` and `isNotEmpty`. Availability depends on field type. Nested groups are unsupported.
+- `sort` accepts 1–10 distinct fields with a required boolean `desc`. Use SQL `ORDER BY` for final output order.
+- `view_id` can accompany `field_names`. Combining a view with a filter or sort fails because the service would ignore the view. URL query parameters do not scope the search.
+
+Search sends the same read-only POST body on every page and retry. It shares the GET retry limits. Keep sensitive filter values out of SQL history.
+
+[Incremental local mirror](examples/base_incremental.sql) uses a publisher-maintained, globally increasing numeric `revision_no` and a dedicated DuckDB database per source. It re-reads ties and merges by record ID. Late lower revisions and remote deletes require reconciliation. Run in a persistent database with the branch loaded and `FEISHU_BASE_URL` and `FEISHU_BASE_TABLE` set. Roll back the local transaction on failure.
+
 ## Sheets credentials
 
 Inject environment variables through your host secret manager. Replace `FEISHU_` with `LARK_` for Lark. Grant the app or user access to the document as well as Sheets API permissions.

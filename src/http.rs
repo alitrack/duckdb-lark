@@ -115,14 +115,35 @@ impl Api {
             .ok_or_else(|| unknown.into())
     }
     pub fn get(&self, path: &str) -> Result<Value, Failure> {
+        self.read(path, None)
+    }
+    // Only records/search may replay a read-only POST. Mutations stay in send_once.
+    pub fn search(&self, path: &str, body: &[u8]) -> Result<Value, Failure> {
+        if !path
+            .split('?')
+            .next()
+            .is_some_and(|p| p.ends_with("/records/search"))
+        {
+            return Err("invalid search path".into());
+        }
+        self.read(path, Some(body))
+    }
+    fn read(&self, path: &str, search: Option<&[u8]>) -> Result<Value, Failure> {
         const MAX: u64 = 12 * 1024 * 1024;
         let mut refreshed = false;
         let mut attempt = 0;
         loop {
             let token = self.auth.token(&self.client).map_err(Failure::Other)?;
-            let res = self
-                .client
-                .get(format!("{}{path}", self.origin))
+            let url = format!("{}{path}", self.origin);
+            let req = match search {
+                None => self.client.get(url),
+                Some(body) => self
+                    .client
+                    .post(url)
+                    .header("content-type", "application/json; charset=utf-8")
+                    .body(body.to_vec()),
+            };
+            let res = req
                 .bearer_auth(token.as_str())
                 .send()
                 .map_err(|_| "Sheets transport failure")?;

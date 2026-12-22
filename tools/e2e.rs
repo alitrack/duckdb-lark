@@ -1,17 +1,20 @@
 //! Local HTTP contract tests. The fixtures build cannot read real credentials.
 use std::{
     env,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     process::Command,
     thread,
     time::Duration,
 };
-fn serve(mut socket: TcpStream, retried: &mut bool) {
+const SEARCH: &str = r#"{"field_names":["金额","编号"],"filter":{"conjunction":"and","conditions":[{"field_name":"状态","operator":"is","value":["已付"]}]},"sort":[{"field_name":"金额","desc":true}]}"#;
+fn serve(mut socket: TcpStream, retried: &mut bool, sync_step: &mut usize) {
     socket
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    let request: Vec<_> = BufReader::new(&socket)
+    let mut input = BufReader::new(&socket);
+    let request: Vec<_> = input
+        .by_ref()
         .lines()
         .map(Result::unwrap)
         .take_while(|s| !s.is_empty())
@@ -27,9 +30,60 @@ fn serve(mut socket: TcpStream, retried: &mut bool) {
         .any(|l| l.eq_ignore_ascii_case(&format!("authorization: Bearer {auth}"))));
     let mut status = "200 OK";
     let data = if path.starts_with("/open-apis/bitable/v1/apps/") {
-        assert!(request[0].starts_with("GET "));
+        if path.contains("/records/search?") {
+            assert!(request[0].starts_with("POST "));
+            let n: usize = request
+                .iter()
+                .find_map(|h| {
+                    h.to_lowercase()
+                        .strip_prefix("content-length: ")?
+                        .parse()
+                        .ok()
+                })
+                .unwrap();
+            let mut bytes = vec![0; n];
+            input.read_exact(&mut bytes).unwrap();
+            let body = String::from_utf8(bytes).unwrap();
+            if path.contains("/tblSync/") {
+                assert_eq!(
+                    path,
+                    "/open-apis/bitable/v1/apps/cn/tables/tblSync/records/search?page_size=100"
+                );
+                let floor = [1, 2, 3][*sync_step];
+                *sync_step += 1;
+                assert_eq!(body, r#"{"field_names":["revision_no","code","amount"],"filter":{"conjunction":"and","conditions":[{"field_name":"revision_no","operator":"isGreaterEqual","value":["N"]}]}}"#.replace(r#""N""#,&format!(r#""{floor}""#)));
+                let items = match floor {
+                    1 => {
+                        r#"[{"record_id":"recA","fields":{"revision_no":2,"code":"001","amount":10}}]"#
+                    }
+                    _ => {
+                        r#"[{"record_id":"recA","fields":{"revision_no":3,"code":"001","amount":20}},{"record_id":"recB","fields":{"revision_no":3,"code":"002","amount":30}}]"#
+                    }
+                };
+                let response =
+                    format!(r#"{{"code":0,"data":{{"items":{items},"has_more":false}}}}"#);
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                    response.len()
+                )
+                .unwrap();
+                return;
+            }
+            if path.contains("/tblTyped/") {
+                assert_eq!(body, SEARCH)
+            } else {
+                assert_eq!(body, r#"{"field_names":["编号"]}"#)
+            }
+        } else {
+            assert!(request[0].starts_with("GET "));
+        }
         let route = path.strip_prefix("/open-apis/bitable/v1/apps/").unwrap();
         match route {
+            "cn/tables/tblTyped/records/search?page_size=100" | "en/tables/tblTyped/records/search?page_size=100" => r#"{"items":[{"record_id":"rec1","fields":{"编号":"001","金额":20}}],"has_more":true,"page_token":"p+/=","total":2}"#,
+            "cn/tables/tblTyped/records/search?page_size=100&page_token=p%2B%2F%3D" | "en/tables/tblTyped/records/search?page_size=100&page_token=p%2B%2F%3D" => r#"{"items":[{"record_id":"rec2","fields":{"编号":"002","金额":10}}],"has_more":false,"total":2}"#,
+            "cn/tables/tblLeak/records/search?page_size=100"=>r#"{"items":[{"record_id":"rec1","fields":{"金额":10}}],"has_more":false}"#,
+            "en/tables/tblNone/records/search?page_size=100"=>r#"{"items":[],"has_more":false,"total":0}"#,
             "cn/tables/tblA/views?page_size=100" | "en/tables/tblA/views?page_size=100" => r#"{"items":[{"view_id":"vewA","view_name":"已发货","view_type":"grid"}],"has_more":false}"#,
             "cn/tables/tblA/records?page_size=100&view_id=vewA" | "en/tables/tblA/records?page_size=100&view_id=vewA" => r#"{"items":[{"record_id":"rec1","fields":{"编号":"001"}}],"has_more":true,"page_token":"x+"}"#,
             "cn/tables/tblA/records?page_size=100&view_id=vewA&page_token=x%2B" | "en/tables/tblA/records?page_size=100&view_id=vewA&page_token=x%2B" => r#"{"items":[{"record_id":"rec3","fields":{"编号":"003"}}],"has_more":false}"#,
@@ -105,15 +159,26 @@ fn main() {
     let port = listener.local_addr().unwrap().port();
     let t = thread::spawn(move || {
         let mut retried = false;
+        let mut sync_step = 0;
         for stream in listener.incoming() {
-            serve(stream.unwrap(), &mut retried)
+            serve(stream.unwrap(), &mut retried, &mut sync_step)
         }
     });
     let cn = "'https://team.feishu.cn/sheets/cn'";
     let en = "'https://team.larksuite.com/sheets/en'";
     let base_cn = "'https://team.feishu.cn/base/cn?table=ignored'";
     let base_en = "'https://team.larksuite.com/base/en'";
+    let sync = include_str!("../examples/base_incremental.sql");
     let cases=[
+ (true,format!("{sync}\n{sync}\n{sync}\nselect record_id,fields->>'code',fields->>'amount' from base_mirror order by 1"),"1,2\n2,3\n2,3\nrecA,001,20\nrecB,002,30"),
+ (true,format!("select record_id,fields->>'编号' from search_feishu_base({base_cn},'tblTyped','{SEARCH}') order by 1"),"rec1,001\nrec2,002"),
+ (true,format!("select sum((fields->>'金额')::int) from search_lark_base({base_en},'tblTyped','{SEARCH}')"),"30"),
+ (true,format!("from search_feishu_base_auto({base_cn},'tblTyped','{SEARCH}') order by 1"),"rec1,20.0,001\nrec2,10.0,002"),
+ (true,format!("select sum(金额),typeof(sum(金额)) from search_lark_base_auto({base_en},'tblTyped','{SEARCH}')"),"30.0,DOUBLE"),
+ (true,format!(r#"select count(*) from search_lark_base({base_en},'tblNone','{{"field_names":["编号"]}}')"#),"0"),
+ (false,format!(r#"from search_feishu_base({base_cn},'tblLeak','{{"field_names":["编号"]}}')"#),"unexpected Base search field"),
+ (false,format!(r#"from search_feishu_base_auto({base_cn},'tblTyped','{{"field_names":["未知"]}}')"#),"unknown projected Base field"),
+ (false,format!(r#"from search_feishu_base({base_cn},'tblTyped','{{"view_id":"vewA","sort":[{{"field_name":"金额","desc":true}}]}}')"#),"view_id"),
  (true,format!("from feishu_base_views({base_cn},'tblA')"),"vewA,已发货,grid"),
  (true,format!("from lark_base_views({base_en},'tblA')"),"vewA,已发货,grid"),
  (true,format!("select record_id from read_feishu_base_view({base_cn},'tblA','vewA') order by 1"),"rec1\nrec3"),
@@ -180,6 +245,8 @@ fn main() {
                 &format!("LOAD '{fixture}'; {sql}"),
             ])
             .env("LARK_FIXTURE_PORT", port.to_string())
+            .env("FEISHU_BASE_URL", "https://team.feishu.cn/base/cn")
+            .env("FEISHU_BASE_TABLE", "tblSync")
             .env_remove("LARK_FIXTURE_OAUTH")
             .env_remove("FEISHU_APP_SECRET")
             .env_remove("LARK_APP_SECRET")

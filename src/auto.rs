@@ -187,7 +187,7 @@ fn fetch(lark: bool, link: &str, area: &str) -> Result<Snapshot, String> {
     Ok(Snapshot { cols, len })
 }
 macro_rules! bind {
-    ($name:ident,$lark:expr,$base:expr) => {
+    ($name:ident,$lark:expr,$base:expr,$search:expr) => {
         quack_rs::table_bind_callback!($name, |info| {
             unsafe {
                 let b = BindInfo::new(info);
@@ -198,12 +198,12 @@ macro_rules! bind {
                 };
                 match param(0).and_then(|url| {
                     if $base {
-                        let view = if b.parameter_count() == 3 {
+                        let option = if b.parameter_count() == 3 {
                             Some(param(2)?)
                         } else {
                             None
                         };
-                        base::fetch($lark, &url, &param(1)?, view.as_deref())
+                        base::fetch($lark, &url, &param(1)?, option.as_deref(), $search)
                     } else {
                         fetch($lark, &url, &param(1)?)
                     }
@@ -230,10 +230,12 @@ macro_rules! bind {
         });
     };
 }
-bind!(feishu, false, false);
-bind!(lark, true, false);
-bind!(cn_base, false, true);
-bind!(en_base, true, true);
+bind!(feishu, false, false, false);
+bind!(lark, true, false, false);
+bind!(cn_base, false, true, false);
+bind!(en_base, true, true, false);
+bind!(cn_search, false, true, true);
+bind!(en_search, true, true, true);
 quack_rs::table_init_callback!(init, |info| {
     unsafe {
         InitInfo::new(info).set_max_threads(1);
@@ -284,6 +286,8 @@ pub unsafe fn register(con: &Connection) -> Result<(), ExtensionError> {
             2,
         ),
         ("read_lark_sheet_auto", lark, 2),
+        ("search_feishu_base_auto", cn_search, 3),
+        ("search_lark_base_auto", en_search, 3),
         ("read_feishu_base_auto", cn_base, 2),
         ("read_lark_base_auto", en_base, 2),
         ("read_feishu_base_view_auto", cn_base, 3),

@@ -18,6 +18,9 @@ fn case(mode: &str, expected: &[&str], failure: Option<&str>) {
         .replace('\\', "/")
         .replace('\'', "''");
     let query = match mode {
+        "search" => {
+            r#"select record_id from search_feishu_base('https://team.feishu.cn/base/cn','tbl','{"field_names":["label"]}');"#
+        }
         "base" | "base-renew" | "base-scope" => {
             "select name from feishu_base_tables('https://team.feishu.cn/base/cn');"
         }
@@ -94,7 +97,7 @@ fn case(mode: &str, expected: &[&str], failure: Option<&str>) {
                 "base" | "base-renew" | "base-scope" => "base:table:read",
                 "base-views" => "base:view:read",
                 "base-auto" if issued == 1 => "base:field:read",
-                "base-auto" => "base:record:read",
+                "base-auto" | "search" => "base:record:read",
                 _ => "sheets:spreadsheet:readonly",
             };
             let encoded = format!("scope={}", scope.replace(':', "%3A"));
@@ -123,6 +126,21 @@ fn case(mode: &str, expected: &[&str], failure: Option<&str>) {
                     r#"{{"code":0,"access_token":"synthetic-{issued}","expires_in":{ttl},"token_type":"Bearer","scope":"{scope}"}}"#
                 )
             }
+        } else if mode == "search" {
+            assert_eq!(lines[0],"POST /open-apis/bitable/v1/apps/cn/tables/tbl/records/search?page_size=100 HTTP/1.1");
+            let mut bytes = [0; br#"{"field_names":["label"]}"#.len()];
+            input.read_exact(&mut bytes).unwrap();
+            assert_eq!(&bytes, br#"{"field_names":["label"]}"#);
+            assert!(lines
+                .iter()
+                .any(|l| l.ends_with(&format!("Bearer synthetic-{issued}"))));
+            if issued == 1 {
+                status = "401 Unauthorized"
+            } else if events.len() == 3 {
+                status = "429 Too Many Requests\r\nRetry-After: 0"
+            }
+            events.push("SEARCH");
+            r#"{"code":0,"data":{"items":[{"record_id":"OK","fields":{"label":"OK"}}],"has_more":false}}"#.to_owned()
         } else if mode.starts_with("base") {
             let (path, token, item) = match mode {
                 "base-auto" if events.iter().filter(|&&e| e == "GET").count() % 2 == 0 => (
@@ -212,6 +230,11 @@ fn case(mode: &str, expected: &[&str], failure: Option<&str>) {
     println!("PASS OAuth {mode} {events:?}");
 }
 fn main() {
+    case(
+        "search",
+        &["POST", "SEARCH", "POST", "SEARCH", "SEARCH", "SEARCH"],
+        None,
+    );
     case("base", &["POST", "GET", "GET"], None);
     case("base-views", &["POST", "GET", "GET"], None);
     case(

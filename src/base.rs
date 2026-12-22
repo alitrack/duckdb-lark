@@ -1,4 +1,5 @@
 //! Read-only Base scans. Only opaque page cursors enter the query string.
+mod search;
 use crate::{
     http::{Api, Failure},
     sheets::Rows,
@@ -10,8 +11,10 @@ use quack_rs::{
     table::{BindInfo, FfiBindData, FfiInitData, InitInfo, TableFunctionBuilder},
     types::TypeId,
 };
+use search::Search;
 use serde_json::Value;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 const PAGE_SIZE: usize = 100;
 const MAX_PAGES: usize = 1000;
@@ -20,6 +23,7 @@ enum Kind {
     Tables,
     Fields,
     Records,
+    Search,
     Views,
 }
 impl Kind {
@@ -27,7 +31,7 @@ impl Kind {
         match self {
             Self::Tables => "base:table:read",
             Self::Fields => "base:field:read",
-            Self::Records => "base:record:read",
+            Self::Records | Self::Search => "base:record:read",
             Self::Views => "base:view:read",
         }
     }
@@ -36,7 +40,7 @@ impl Kind {
             Self::Tables => &["table_id", "name", "revision"],
             Self::Fields => &["field_id", "field_name", "field_type"],
             Self::Views => &["view_id", "view_name", "view_type"],
-            Self::Records => &["record_id", "fields"],
+            Self::Records | Self::Search => &["record_id", "fields"],
         }
     }
     fn row(self, item: &Value) -> Result<Vec<Option<String>>, String> {
@@ -73,7 +77,7 @@ impl Kind {
                 row.push(Some(text("view_name")?));
                 row.push(Some(text("view_type")?));
             }
-            Self::Records => {
+            Self::Records | Self::Search => {
                 if !item["fields"].is_object() {
                     return Err("invalid Base fields".into());
                 }
@@ -91,6 +95,7 @@ struct Plan {
     kind: Kind,
     path: String,
     view: Option<String>,
+    search: Option<Arc<Search>>,
 }
 unsafe fn bind_plan(b: &BindInfo, lark: bool, kind: Kind) -> Result<Plan, String> {
     let arg = |i| {
@@ -104,12 +109,12 @@ unsafe fn bind_plan(b: &BindInfo, lark: bool, kind: Kind) -> Result<Plan, String
     } else {
         None
     };
-    let view = if b.parameter_count() == 3 {
+    let option = if b.parameter_count() == 3 {
         Some(arg(2)?)
     } else {
         None
     };
-    let plan = Plan::new(lark, kind, &url, table.as_deref(), view.as_deref())?;
+    let plan = Plan::new(lark, kind, &url, table.as_deref(), option.as_deref())?;
     for name in kind.columns() {
         b.add_result_column(name, TypeId::Varchar);
     }
@@ -121,19 +126,30 @@ impl Plan {
         kind: Kind,
         url: &str,
         table: Option<&str>,
-        view: Option<&str>,
+        option: Option<&str>,
     ) -> Result<Self, String> {
         let app = site::base(url, lark)?;
         let mut path = format!("/open-apis/bitable/v1/apps/{app}/tables");
         if !matches!(kind, Kind::Tables) {
             let id = table.filter(|s| valid_id(s)).ok_or("invalid table ID")?;
             let suffix = match kind {
+                Kind::Search => "records/search",
                 Kind::Fields => "fields",
                 Kind::Views => "views",
                 _ => "records",
             };
             path.push_str(&format!("/{id}/{suffix}"));
         }
+        let (view, search) = if matches!(kind, Kind::Search) {
+            (
+                None,
+                Some(Arc::new(Search::parse(
+                    option.ok_or("missing search options")?,
+                )?)),
+            )
+        } else {
+            (option, None)
+        };
         if view.is_some_and(|v| !valid_id(v)) {
             return Err("invalid view ID".into());
         }
@@ -142,6 +158,7 @@ impl Plan {
             kind,
             path,
             view: view.map(str::to_owned),
+            search,
         })
     }
     fn open(&self) -> Result<Reader, String> {
@@ -150,6 +167,7 @@ impl Plan {
             kind: self.kind,
             path: self.path.clone(),
             view: self.view.clone(),
+            search: self.search.clone(),
             pages: Pages::default(),
         })
     }
@@ -158,9 +176,16 @@ pub fn typed_readers(
     lark: bool,
     url: &str,
     table: &str,
-    view: Option<&str>,
+    option: Option<&str>,
+    search: bool,
 ) -> Result<(Reader, Reader), String> {
-    let records = Plan::new(lark, Kind::Records, url, Some(table), view)?;
+    let records = Plan::new(
+        lark,
+        if search { Kind::Search } else { Kind::Records },
+        url,
+        Some(table),
+        option,
+    )?;
     Ok((
         Plan::new(lark, Kind::Fields, url, Some(table), None)?.open()?,
         records.open()?,
@@ -229,9 +254,16 @@ pub struct Reader {
     kind: Kind,
     path: String,
     view: Option<String>,
+    search: Option<Arc<Search>>,
     pages: Pages,
 }
 impl Reader {
+    pub fn projection(&self) -> &[String] {
+        self.search
+            .as_ref()
+            .map(|s| s.fields.as_slice())
+            .unwrap_or_default()
+    }
     pub fn page(&mut self) -> Result<Rows, String> {
         if self.pages.done {
             return Ok(vec![]);
@@ -244,13 +276,24 @@ impl Reader {
         if let Some(token) = &self.pages.cursor {
             query.append_pair("page_token", token);
         }
-        let data = self
-            .api
-            .get(&format!("{}?{}", self.path, query.finish()))
-            .map_err(|err| match err {
-                Failure::Large => "Base response too large (local limit 12 MiB)".to_string(),
-                Failure::Other(msg) => msg.replace("Sheets", "Base"),
-            })?;
+        let path = format!("{}?{}", self.path, query.finish());
+        let data = match &self.search {
+            Some(q) => self.api.search(&path, &q.body),
+            None => self.api.get(&path),
+        }
+        .map_err(|err| match err {
+            Failure::Large => "Base response too large (local limit 12 MiB)".to_string(),
+            Failure::Other(msg) => msg.replace("Sheets", "Base"),
+        })?;
+        if !self.projection().is_empty() {
+            let allowed: HashSet<_> = self.projection().iter().collect();
+            for item in data["items"].as_array().ok_or("missing Base items")? {
+                let fields = item["fields"].as_object().ok_or("invalid Base fields")?;
+                if fields.keys().any(|k| !allowed.contains(k)) {
+                    return Err("unexpected Base search field".into());
+                }
+            }
+        }
         self.pages.decode(self.kind, &data)
     }
 }
@@ -288,6 +331,8 @@ macro_rules! binder {
         });
     };
 }
+binder!(cn_search, false, Search);
+binder!(en_search, true, Search);
 binder!(cn_tables, false, Tables);
 binder!(en_tables, true, Tables);
 binder!(cn_fields, false, Fields);
@@ -304,6 +349,8 @@ pub unsafe fn register(con: &Connection) -> Result<(), ExtensionError> {
             1,
         ),
         ("lark_base_tables", en_tables, 1),
+        ("search_feishu_base", cn_search, 3),
+        ("search_lark_base", en_search, 3),
         ("feishu_base_fields", cn_fields, 2),
         ("lark_base_fields", en_fields, 2),
         ("feishu_base_views", cn_views, 2),

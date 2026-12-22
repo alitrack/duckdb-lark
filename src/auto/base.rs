@@ -35,9 +35,10 @@ pub(super) fn fetch(
     lark: bool,
     url: &str,
     table: &str,
-    view: Option<&str>,
+    option: Option<&str>,
+    search: bool,
 ) -> Result<Snapshot, String> {
-    let (mut fields, mut records) = crate::base::typed_readers(lark, url, table, view)?;
+    let (mut fields, mut records) = crate::base::typed_readers(lark, url, table, option, search)?;
     let mut keys = vec![Value::from("record_id")];
     let mut types = vec![Kind::Text];
     let mut lookup = HashMap::new();
@@ -65,6 +66,18 @@ pub(super) fn fetch(
     }
     if lookup.is_empty() {
         return Err("Base has no readable fields".into());
+    }
+    if !records.projection().is_empty() {
+        let all = std::mem::take(&mut lookup);
+        let all_types = types.clone();
+        keys.truncate(1);
+        types.truncate(1);
+        for name in records.projection() {
+            let i = *all.get(name).ok_or("unknown projected Base field")?;
+            lookup.insert(name.clone(), keys.len());
+            keys.push(Value::from(name.as_str()));
+            types.push(all_types[i]);
+        }
     }
     let mut cols: Vec<_> = headers(&keys, 1)?
         .into_iter()

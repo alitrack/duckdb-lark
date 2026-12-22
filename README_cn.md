@@ -18,6 +18,24 @@
 
 为每批生成小写 UUIDv4，和原始数据一起保存。每次扫描最多发送一次写请求，携带该 `client_token`，随后用 `batch_get` 按 ID 核对提交的字段。成功返回核验行数 `verified_records` 和按回执顺序排列的 ID 数组文本 `record_ids`。写入回执顺序变化、服务端转换字段或读权限不足都可能导致写入成功但核验失败。先查目标表，确认需要重试时复用原批次 UUID 和数据。扩展不做本地去重，重复执行及 `EXPLAIN ANALYZE` 可能再次写入，SQL 回滚无法撤销远端修改。
 
+## 服务端筛选与增量同步
+
+`search_feishu_base(url, table_id, options)` 返回 `record_id` 和 `fields` JSON 文本。`search_feishu_base_auto` 先读字段定义，再按指定顺序返回类型化列，首列为 `record_id`。国际站使用 `search_lark_base` 和 `search_lark_base_auto`。需要 `base:record:read`，自动类型另需 `base:field:read`。只有第三个参数会指定远端筛选、选列和排序，外层 SQL 在 DuckDB 执行。
+
+```sql
+SELECT record_id, "金额", "编号"
+FROM search_feishu_base_auto('https://team.feishu.cn/base/example', 'tblA',
+  '{"field_names":["金额","编号"],
+    "filter":{"conjunction":"and","conditions":[
+      {"field_name":"状态","operator":"is","value":["已付"]}]},
+    "sort":[{"field_name":"金额","desc":true}]}')
+ORDER BY "金额" DESC;
+```
+
+第三个参数是非空 JSON 对象，最大 64 KiB。`field_names` 可选 1–512 个不重名字段，服务端返回额外字段时报错。富文本数组等复杂值仍保留 JSON。`filter` 支持一组 `and` 或 `or`，含 1–50 个条件，比较值用字符串数组，`isEmpty` 和 `isNotEmpty` 可省略值。`sort` 支持 1–10 个不同字段，必须指定布尔值 `desc`。`view_id` 可配合选列，但服务端会在筛选或排序时忽略视图，所以扩展拒绝这样的组合。链接中的查询参数不会限定视图。只读搜索 POST 与 GET 采用相同重试上限，翻页和重试均保留请求体。筛选值可能进入 SQL 历史。
+
+[增量同步示例](examples/base_incremental.sql) 将远端数据按记录 ID 合并到本地表。每个来源单独使用一个持久化数据库，设置 `FEISHU_BASE_URL`、`FEISHU_BASE_TABLE`。源表需要由发布方维护全局递增的正整数数字字段 `revision_no`。同步时重读上次最大版本，避免漏掉同版本记录。迟到的低版本数据和远端硬删除需要另行全表核对。失败时回滚本地事务。
+
 ## 多维表格读取预览
 
 在可信宿主注入具有目标多维表格及相应接口读取权限的 `FEISHU_ACCESS_TOKEN` 或 `LARK_ACCESS_TOKEN`。同一进程的 SQL 用户共享该身份。短期令牌优先且不会自动续期。也可以只配置 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`，国际站改用 `LARK_` 前缀。多维表格按查询需要分别申请 `base:table:read`、`base:field:read`、`base:view:read`、`base:record:read`，应用还需目标文档授权。
