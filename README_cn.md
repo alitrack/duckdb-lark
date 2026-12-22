@@ -1,12 +1,22 @@
-# DuckDB 飞书与 Lark 电子表格扩展
+# DuckDB 飞书与 Lark 扩展
 
-本地预览，默认只读，社区安装需等待审核通过及二进制发布。使用 Rust、Make、Python 3（含 venv，供官方构建脚本使用）和 DuckDB CLI。先执行 `git submodule update --init` 和 `make configure`，再运行 `make check e2e` 可编译并离线验收。`build/lark.duckdb_extension` 是本地未签名产物，仅在可信会话用 `duckdb -unsigned` 加载。`build/fixtures/` 专供模拟测试。
+社区版 v0.1.0 支持普通电子表格，默认只读。可在受支持的平台运行 `INSTALL lark FROM community; LOAD lark;`。
+
+**多维表格预览需要编译本分支**。请在新会话中加载本地构建，避免与社区版同时加载。使用 Rust、Make、Python 3（含 venv，供官方构建脚本使用）和 DuckDB CLI。先执行 `git submodule update --init` 和 `make configure`，再运行 `make check e2e` 可编译并离线验收。`build/lark.duckdb_extension` 是本地未签名产物，仅在可信会话用 `duckdb -unsigned` 加载。`build/fixtures/` 专供模拟测试。
 
 标准产物为 `build/release/lark.duckdb_extension`。macOS 加载请用绝对路径。GitHub 上的 Native checks 仅手动触发，覆盖 Linux x64、macOS ARM64 和 Windows x64 的构建配置。
 
 真实验收使用 DuckDB CLI 2.0.1。按下文配置凭据，另设 `FEISHU_SHEET_URL`、`FEISHU_SHEET_RANGE`（如 `tab!A1:B2`），运行 `make live-feishu`。海外站使用 `LARK_` 前缀和 `make live-lark`。只检查能否发现工作表并读取非空行集，不核对单元格内容，隐藏 CLI 输出。
 
-## 凭据
+## 多维表格只读预览
+
+在可信宿主注入具有目标多维表格及相应接口读取权限的 `FEISHU_ACCESS_TOKEN` 或 `LARK_ACCESS_TOKEN`。同一进程的 SQL 用户共享该身份。电子表格的应用凭据续期不适用于多维表格。
+
+用 `feishu_base_tables(url)` 查表名和表 ID，`feishu_base_fields(url, table_id)` 查字段，`read_feishu_base(url, table_id)` 读取记录。国际站使用 `lark_base_tables`、`lark_base_fields` 和 `read_lark_base`。只支持 `/base/` 直链。表 ID 由参数指定，链接中的视图筛选和查询参数会被忽略。所有列都是 VARCHAR。记录返回 `record_id` 和 JSON 文本 `fields`，可用 `fields->>'编号'` 提取字符串并[联查电子表格](examples/base.sql)。
+
+绑定阶段不联网。每页请求 100 项，每次扫描最多 1000 页，单次响应上限 12 MiB。超限、重复 ID、游标循环或返回的总数不一致会报错。跨页不保证一致快照。两站均以模拟服务验收，尚未实测线上多维表格。
+
+## 电子表格凭据
 
 通过可信宿主的密钥管理工具注入环境变量。海外站把 `FEISHU_` 替换成 `LARK_`。两站都需要接口权限和目标文档授权。
 
@@ -42,4 +52,4 @@ FROM read_feishu_sheet('https://team.feishu.cn/sheets/TOKEN','tab!A2:B20');
 
 ## 传统接口
 
-海外使用 `lark_sheets` 和 `read_lark_sheet`。读取函数加 `_raw` 请求公式并返回单元格 JSON 文本。一般模式返回未格式化值的文本，列名沿用原列字母，类型转换由 SQL 显式完成。每次最多 512 列、100 万格。短行尾部补 NULL，整行缺失、版本变化或范围不符会中止。请先完成临时表再发布报表。飞书短期令牌读取已做真实租户验证，自动续期使用本地回放，海外站待实测。未实现多维表格和跨请求事务快照。详见 [英文文档](README.md)。
+海外使用 `lark_sheets` 和 `read_lark_sheet`。读取函数加 `_raw` 请求公式并返回单元格 JSON 文本。一般模式返回未格式化值的文本，列名沿用原列字母，类型转换由 SQL 显式完成。每次最多 512 列、100 万格。短行尾部补 NULL，整行缺失、版本变化或范围不符会中止。请先完成临时表再发布报表。飞书短期令牌读取已做真实租户验证，自动续期使用本地回放，海外站待实测。不保证跨请求事务快照。详见 [英文文档](README.md)。

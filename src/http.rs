@@ -19,6 +19,12 @@ pub struct Api {
 }
 impl Api {
     pub fn new(lark: bool) -> Result<Self, String> {
+        Self::connect(lark, false)
+    }
+    pub fn base(lark: bool) -> Result<Self, String> {
+        Self::connect(lark, true)
+    }
+    fn connect(lark: bool, base: bool) -> Result<Self, String> {
         #[cfg(not(feature = "fixtures"))]
         let (origin, auth) = (
             if lark {
@@ -27,7 +33,21 @@ impl Api {
                 "https://open.feishu.cn"
             }
             .to_owned(),
-            Auth::load(lark)?,
+            if base {
+                // The Sheets app-token flow does not request Base permissions.
+                let key = if lark {
+                    "LARK_ACCESS_TOKEN"
+                } else {
+                    "FEISHU_ACCESS_TOKEN"
+                };
+                let token = std::env::var(key)
+                    .ok()
+                    .filter(|t| !t.trim().is_empty())
+                    .ok_or_else(|| format!("Base requires {key} in the trusted host"))?;
+                Auth::Fixed(token.into())
+            } else {
+                Auth::load(lark)?
+            },
         );
         #[cfg(feature = "fixtures")]
         let (origin, auth) = {
@@ -45,7 +65,13 @@ impl Api {
             .redirect(Policy::none())
             .timeout(Duration::from_secs(20))
             .build()
-            .map_err(|_| "cannot initialize Sheets client")?;
+            .map_err(|_| {
+                if base {
+                    "cannot initialize Base client"
+                } else {
+                    "cannot initialize Sheets client"
+                }
+            })?;
         Ok(Self {
             client,
             origin,

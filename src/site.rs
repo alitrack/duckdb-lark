@@ -32,6 +32,14 @@ fn is_site_host(host: &str, lark: bool) -> bool {
 /// The token must be 1..=128 ASCII alphanumeric characters and is returned verbatim.
 /// Errors never contain any part of the input.
 pub fn parse(link: &str, lark: bool) -> Result<String, String> {
+    parse_path(link, lark, "sheets/")
+}
+
+pub fn base(link: &str, lark: bool) -> Result<String, String> {
+    parse_path(link, lark, "base/")
+}
+
+fn parse_path(link: &str, lark: bool, prefix: &str) -> Result<String, String> {
     let invalid = || "invalid link".to_owned();
     if link.contains('\\') || link.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(invalid());
@@ -55,7 +63,7 @@ pub fn parse(link: &str, lark: bool) -> Result<String, String> {
     let token = path
         .strip_suffix('/')
         .unwrap_or(path)
-        .strip_prefix("sheets/")
+        .strip_prefix(prefix)
         .ok_or_else(invalid)?;
     if token.is_empty() || token.len() > 128 || !token.bytes().all(|c| c.is_ascii_alphanumeric()) {
         return Err(invalid());

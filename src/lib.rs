@@ -1,6 +1,7 @@
 //! Only the opt-in auto readers request a snapshot at bind time.
 mod auth;
 mod auto;
+mod base;
 mod http;
 mod range;
 mod sheets;
@@ -13,8 +14,20 @@ use quack_rs::{
     types::TypeId,
 };
 use sheets::{Plan, Reader, Rows};
+enum Source {
+    Sheet(Reader),
+    Base(base::Reader),
+}
+impl Source {
+    fn page(&mut self) -> Result<Rows, String> {
+        match self {
+            Self::Sheet(r) => r.page(),
+            Self::Base(r) => r.page(),
+        }
+    }
+}
 struct State {
-    reader: Reader,
+    reader: Source,
     rows: Rows,
     offset: usize,
 }
@@ -74,7 +87,7 @@ quack_rs::table_init_callback!(init, |info| {
             Ok(reader) => FfiInitData::<State>::set(
                 info,
                 State {
-                    reader,
+                    reader: Source::Sheet(reader),
                     rows: vec![],
                     offset: 0,
                 },
@@ -138,6 +151,7 @@ unsafe fn register(con: &Connection) -> Result<(), ExtensionError> {
         }
         con.register_table(f.bind(bind).init(init).scan(scan))?;
     }
+    base::register(con)?;
     auto::register(con)?;
     writeback::register(con)
 }

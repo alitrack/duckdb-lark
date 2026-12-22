@@ -22,7 +22,7 @@ fn main() -> ExitCode {
         .unwrap()
         .replace('\\', "/")
         .replace('\'', "''");
-    let mut sql = format!("LOAD '{file}'; SELECT IF(count(distinct function_name)=10, 'PASS', error('missing functions')) FROM duckdb_functions() WHERE function_name IN ('lark_sheets','feishu_sheets','read_lark_sheet','read_feishu_sheet','read_lark_sheet_raw','read_feishu_sheet_raw','read_lark_sheet_auto','read_feishu_sheet_auto','write_feishu_sheet','write_lark_sheet');");
+    let mut sql = format!("LOAD '{file}'; SELECT IF(count(distinct function_name)=16, 'PASS', error('missing functions')) FROM duckdb_functions() WHERE function_name IN ('lark_sheets','feishu_sheets','read_lark_sheet','read_feishu_sheet','read_lark_sheet_raw','read_feishu_sheet_raw','read_lark_sheet_auto','read_feishu_sheet_auto','write_feishu_sheet','write_lark_sheet','feishu_base_tables','lark_base_tables','feishu_base_fields','lark_base_fields','read_feishu_base','read_lark_base');");
     if let Some(name) = site {
         let key = name.to_ascii_uppercase();
         let present =

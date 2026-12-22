@@ -26,7 +26,21 @@ fn serve(mut socket: TcpStream, retried: &mut bool) {
         .iter()
         .any(|l| l.eq_ignore_ascii_case(&format!("authorization: Bearer {auth}"))));
     let mut status = "200 OK";
-    let data = if path.ends_with("/sheets/query") {
+    let data = if path.starts_with("/open-apis/bitable/v1/apps/") {
+        assert!(request[0].starts_with("GET "));
+        let route = path.strip_prefix("/open-apis/bitable/v1/apps/").unwrap();
+        match route {
+            "cn/tables?page_size=100" | "en/tables?page_size=100" => r#"{"items":[{"table_id":"tblA","name":"订单","revision":4}],"has_more":false}"#,
+            "cn/tables/tblA/fields?page_size=100" | "en/tables/tblA/fields?page_size=100" => r#"{"items":[{"field_id":"fldA","field_name":"编号","type":1}],"has_more":false}"#,
+            "cn/tables/tblA/records?page_size=100" | "en/tables/tblA/records?page_size=100" => r#"{"items":[{"record_id":"rec1","fields":{"编号":"001","tags":["甲","乙"]}}],"has_more":true,"page_token":"x+y&z=1","total":2}"#,
+            "cn/tables/tblA/records?page_size=100&page_token=x%2By%26z%3D1" | "en/tables/tblA/records?page_size=100&page_token=x%2By%26z%3D1" => r#"{"items":[{"record_id":"rec2","fields":{"编号":"002","amount":12.5}}],"has_more":false,"total":2}"#,
+            "cn/tables/tblEmpty/records?page_size=100" => r#"{"items":[],"has_more":false,"total":0}"#,
+            "en/tables/tblLoop/records?page_size=100" => r#"{"items":[{"record_id":"rec1","fields":{}}],"has_more":true,"page_token":"loop"}"#,
+            "en/tables/tblLoop/records?page_size=100&page_token=loop" => r#"{"items":[{"record_id":"rec2","fields":{}}],"has_more":true,"page_token":"loop"}"#,
+            "en/tables/tblDenied/records?page_size=100" => { status="403 Forbidden"; "{}" },
+            _ => panic!("unexpected fixture path {route}"),
+        }.to_owned()
+    } else if path.ends_with("/sheets/query") {
         assert!(path.starts_with("/open-apis/sheets/v3/spreadsheets/"));
         r#"{"sheets":[{"sheet_id":"tab","title":"目标","hidden":false,"index":0}]}"#.to_string()
     } else {
@@ -91,7 +105,22 @@ fn main() {
     });
     let cn = "'https://team.feishu.cn/sheets/cn'";
     let en = "'https://team.larksuite.com/sheets/en'";
+    let base_cn = "'https://team.feishu.cn/base/cn?table=ignored'";
+    let base_en = "'https://team.larksuite.com/base/en'";
     let cases=[
+ (true,format!("select b.record_id,s.实销 from read_feishu_base({base_cn},'tblA') b join read_feishu_sheet_auto({cn},'tab!A1:B3') s on (b.fields->>'编号')=s.编号 order by b.record_id"),"rec1,100\nrec2,200"),
+ (true,format!("from feishu_base_tables({base_cn})"),"tblA,订单,4"),
+ (true,format!("from lark_base_tables({base_en})"),"tblA,订单,4"),
+ (true,format!("from feishu_base_fields({base_cn},'tblA')"),"fldA,编号,1"),
+ (true,format!("from lark_base_fields({base_en},'tblA')"),"fldA,编号,1"),
+ (true,format!("select record_id,fields->>'编号',fields->>'$.tags[1]' from read_feishu_base({base_cn},'tblA') order by record_id"),"rec1,001,乙\nrec2,002,missing"),
+ (true,format!("select count(*),sum((fields->>'amount')::decimal(8,2)) from read_lark_base({base_en},'tblA')"),"2,12.50"),
+ (true,format!("select count(*) from read_feishu_base({base_cn},'tblEmpty')"),"0"),
+ (false,format!("from read_lark_base({base_en},'tblLoop')"),"repeated Base cursor"),
+ (false,format!("from read_lark_base({base_en},'tblDenied')"),"Base access denied"),
+ (false,format!("from read_lark_base({base_en},'tblA/records')"),"invalid table ID"),
+ (false,format!("from read_feishu_base({base_en},'tblA')"),"wrong site"),
+ (false,format!("from lark_base_tables({en})"),"invalid link"),
  (true,format!("select 编号,实销 from read_feishu_sheet_auto({cn},'@目标!A1:B3') order by 编号"),"001,100\n002,200"),
  (false,format!("from read_lark_sheet_auto({en},'@未知!A1:B3')"),"title not found"),
  (true,format!("select count(*),max(编号) from read_lark_sheet_auto({en},'late!A1:B4100')"),"4099,004100"),

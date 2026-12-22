@@ -1,8 +1,10 @@
-# DuckDB for Lark and Feishu Sheets
+# DuckDB for Lark and Feishu
 
-[中文](README_cn.md) · Local preview, read-only by default · MIT
+[中文](README_cn.md) · Read-only by default · MIT
 
-Query a rectangular range and reconcile it with local SQL tables. This Rust extension targets ordinary spreadsheets. It has no Base/Bitable functions or replacement scans. Community installation depends on registry approval and binary publication.
+The community release v0.1.0 supports ordinary spreadsheets. To use Sheets on a supported DuckDB platform, run `INSTALL lark FROM community; LOAD lark;`.
+
+**Base preview** requires a local build of this branch. Start a fresh DuckDB session with `duckdb -unsigned` and load the trusted local binary using `LOAD '/absolute/path/to/build/release/lark.duckdb_extension';`. Do not load both builds in the same session.
 
 ## Native builds
 
@@ -13,7 +15,22 @@ Optional live checks use DuckDB CLI 2.0.1. Choose one credential mode below and 
 
 Use a current stable Rust toolchain, Make and the DuckDB CLI. Run `make check e2e` to lint, run unit tests, build the release library and test a **separate** fixture library against an in-process loopback HTTP server. Fixture builds use synthetic tokens only. `make release` builds the native unsigned file. Only use `duckdb -unsigned` in a trusted local session with artifacts you trust.
 
-## Credentials
+## Read-only Base (Bitable) preview
+
+Use a direct `/base/` link and a host-provided `FEISHU_ACCESS_TOKEN` or `LARK_ACCESS_TOKEN` with read access to the Base and the corresponding table, field and record APIs. The Sheets app credential flow cannot renew a Base token. SQL users share the host identity. Only query trusted documents in trusted sessions.
+
+```sql
+SELECT * FROM feishu_base_tables('https://team.feishu.cn/base/example');
+SELECT * FROM feishu_base_fields('https://team.feishu.cn/base/example', 'tblA');
+SELECT record_id, fields->>'编号' AS sku, fields->>'$.tags[1]' AS tag
+FROM read_feishu_base('https://team.feishu.cn/base/example', 'tblA');
+```
+
+For Lark, use `lark_base_tables`, `lark_base_fields` and `read_lark_base` with a `larksuite.com` link. Replace the example link and table ID with your own. The explicit table ID selects the table. Link query parameters and view filters are ignored. Wiki links are unsupported. All outputs are VARCHAR. Tables return `table_id, name, revision`, fields return `field_id, field_name, field_type`, and records return `record_id, fields` with the field map as JSON text. See [the Sheets join](examples/base.sql).
+
+Binding is offline. Scans request 100 items per page, up to 1,000 pages and 12 MiB per response. Missing pagination metadata, duplicate IDs, repeated cursors and inconsistent reported totals abort the scan. Materialize before reporting because concurrent edits can still change values across pages. Base coverage uses HTTP fixtures, with live tenants unverified.
+
+## Sheets credentials
 
 Inject environment variables through your host secret manager. Replace `FEISHU_` with `LARK_` for Lark. Grant the app or user access to the document as well as Sheets API permissions.
 
@@ -56,7 +73,7 @@ Each executed table scan can write, including `EXPLAIN ANALYZE` or repeated exec
 
 [Feishu PUT](https://open.feishu.cn/document/server-docs/docs/sheets-v3/data-operation/write-data-to-a-single-range) · [Lark PUT](https://open.larksuite.com/document/server-docs/docs/sheets-v3/data-operation/write-data-to-a-single-range)
 
-## Limits
+## Sheets limits
 
 Pass an HTTPS `/sheets/` link and `sheetID!A1:B10` with uppercase columns. Limits per scan are 512 columns, one million cells, column XFD and row 10000000. Each request covers at most 500 rows or 20000 cells. HTTP 413 and responses exceeding a 12 MiB local guard trigger row splitting. Other API errors fail explicitly. GET requests retry HTTP 429 at most twice. Short rows are padded with NULL. Missing rows, empty or changed ranges, or changed revisions abort the scan. A stable revision cannot guarantee snapshot isolation. Use a completed temporary table before publishing a report. Feishu reads have been tested with a short-lived token. Automated renewal uses local replay tests. Live Lark validation is pending.
 
