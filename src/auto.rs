@@ -1,5 +1,6 @@
 //! Opt-in header and type inference over a single bounded bind-time snapshot.
 mod base;
+mod items;
 use crate::{
     range,
     sheets::{Plan, Reader},
@@ -186,8 +187,14 @@ fn fetch(lark: bool, link: &str, area: &str) -> Result<Snapshot, String> {
     }
     Ok(Snapshot { cols, len })
 }
+enum Source {
+    Sheet,
+    Base,
+    Search,
+    Items,
+}
 macro_rules! bind {
-    ($name:ident,$lark:expr,$base:expr,$search:expr) => {
+    ($name:ident,$lark:expr,$source:ident) => {
         quack_rs::table_bind_callback!($name, |info| {
             unsafe {
                 let b = BindInfo::new(info);
@@ -196,16 +203,22 @@ macro_rules! bind {
                         .as_str()
                         .map_err(|_| "expected a non-null string".to_owned())
                 };
-                match param(0).and_then(|url| {
-                    if $base {
+                match param(0).and_then(|url| match Source::$source {
+                    Source::Items => items::fetch($lark, &url, &param(1)?, &param(2)?),
+                    Source::Sheet => fetch($lark, &url, &param(1)?),
+                    source @ (Source::Base | Source::Search) => {
                         let option = if b.parameter_count() == 3 {
                             Some(param(2)?)
                         } else {
                             None
                         };
-                        base::fetch($lark, &url, &param(1)?, option.as_deref(), $search)
-                    } else {
-                        fetch($lark, &url, &param(1)?)
+                        base::fetch(
+                            $lark,
+                            &url,
+                            &param(1)?,
+                            option.as_deref(),
+                            matches!(source, Source::Search),
+                        )
                     }
                 }) {
                     Ok(s) => {
@@ -230,12 +243,14 @@ macro_rules! bind {
         });
     };
 }
-bind!(feishu, false, false, false);
-bind!(lark, true, false, false);
-bind!(cn_base, false, true, false);
-bind!(en_base, true, true, false);
-bind!(cn_search, false, true, true);
-bind!(en_search, true, true, true);
+bind!(feishu, false, Sheet);
+bind!(lark, true, Sheet);
+bind!(cn_base, false, Base);
+bind!(en_base, true, Base);
+bind!(cn_search, false, Search);
+bind!(en_search, true, Search);
+bind!(cn_items, false, Items);
+bind!(en_items, true, Items);
 quack_rs::table_init_callback!(init, |info| {
     unsafe {
         InitInfo::new(info).set_max_threads(1);
@@ -286,6 +301,8 @@ pub unsafe fn register(con: &Connection) -> Result<(), ExtensionError> {
             2,
         ),
         ("read_lark_sheet_auto", lark, 2),
+        ("unnest_feishu_base", cn_items, 3),
+        ("unnest_lark_base", en_items, 3),
         ("search_feishu_base_auto", cn_search, 3),
         ("search_lark_base_auto", en_search, 3),
         ("read_feishu_base_auto", cn_base, 2),

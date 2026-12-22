@@ -80,6 +80,9 @@ fn serve(mut socket: TcpStream, retried: &mut bool, sync_step: &mut usize) {
         }
         let route = path.strip_prefix("/open-apis/bitable/v1/apps/").unwrap();
         match route {
+            "cn/tables/tblComplex/fields?page_size=100" | "en/tables/tblComplex/fields?page_size=100" => r#"{"items":[{"field_id":"fld0","field_name":"人员","type":11},{"field_id":"fld1","field_name":"标签","type":4},{"field_id":"fld2","field_name":"附件","type":17},{"field_id":"fld3","field_name":"网站","type":15},{"field_id":"fld4","field_name":"关联","type":18},{"field_id":"fld5","field_name":"备注","type":1},{"field_id":"fld6","field_name":"反向","type":21},{"field_id":"fld7","field_name":"金额","type":2},{"field_id":"fld8","field_name":"坏","type":17},{"field_id":"fld9","field_name":"空","type":4}],"has_more":false}"#,
+            "cn/tables/tblComplex/records?page_size=100" | "en/tables/tblComplex/records?page_size=100" => r#"{"items":[{"record_id":"rec1","fields":{"人员":[{"id":"u1","name":"甲"},{"id":"u2","name":"乙"}],"标签":["蓝","红"],"附件":[{"name":"a.csv","file_token":"file1","size":123,"type":"text/csv"}],"网站":{"link":"https://example.org","text":"主页"},"关联":{"link_record_ids":["rec8","rec9"]},"备注":[{"type":"text","text":"00"},{"type":"text","text":"1"}],"反向":["rec2"],"坏":[{"size":-1,"file_token":"file2"}],"空":[]}}],"has_more":true,"page_token":"next"}"#,
+            "cn/tables/tblComplex/records?page_size=100&page_token=next" | "en/tables/tblComplex/records?page_size=100&page_token=next" => r#"{"items":[{"record_id":"rec2","fields":{"标签":["蓝"],"备注":"002","人员":null}}],"has_more":false}"#,
             "cn/tables/tblTyped/records/search?page_size=100" | "en/tables/tblTyped/records/search?page_size=100" => r#"{"items":[{"record_id":"rec1","fields":{"编号":"001","金额":20}}],"has_more":true,"page_token":"p+/=","total":2}"#,
             "cn/tables/tblTyped/records/search?page_size=100&page_token=p%2B%2F%3D" | "en/tables/tblTyped/records/search?page_size=100&page_token=p%2B%2F%3D" => r#"{"items":[{"record_id":"rec2","fields":{"编号":"002","金额":10}}],"has_more":false,"total":2}"#,
             "cn/tables/tblLeak/records/search?page_size=100"=>r#"{"items":[{"record_id":"rec1","fields":{"金额":10}}],"has_more":false}"#,
@@ -170,6 +173,17 @@ fn main() {
     let base_en = "'https://team.larksuite.com/base/en'";
     let sync = include_str!("../examples/base_incremental.sql");
     let cases=[
+ (true,format!("select user_id,name from unnest_feishu_base({base_cn},'tblComplex','人员') order by item_index"),"u1,甲\nu2,乙"),
+ (true,format!("select label,count(*) from unnest_lark_base({base_en},'tblComplex','标签') group by label order by count(*) desc"),"蓝,2\n红,1"),
+ (true,format!("select file_token,name,size_bytes,typeof(size_bytes),mime_type from unnest_feishu_base({base_cn},'tblComplex','附件')"),"file1,a.csv,123,BIGINT,text/csv"),
+ (true,format!("select text,link from unnest_lark_base({base_en},'tblComplex','网站')"),"主页,https://example.org"),
+ (true,format!("select linked_record_id from unnest_feishu_base({base_cn},'tblComplex','关联') order by item_index"),"rec8\nrec9"),
+ (true,format!("select linked_record_id from unnest_lark_base({base_en},'tblComplex','反向')"),"rec2"),
+ (true,format!("select record_id,string_agg(text,'' order by item_index) from unnest_lark_base({base_en},'tblComplex','备注') group by record_id order by 1"),"rec1,001\nrec2,002"),
+ (true,format!("select count(label) from unnest_feishu_base({base_cn},'tblComplex','空')"),"0"),
+ (false,format!("from unnest_lark_base({base_en},'tblComplex','金额')"),"unsupported Base field"),
+ (false,format!("from unnest_feishu_base({base_cn},'tblComplex','未知')"),"unknown Base field"),
+ (false,format!("from unnest_lark_base({base_en},'tblComplex','坏')"),"invalid Base item"),
  (true,format!("{sync}\n{sync}\n{sync}\nselect record_id,fields->>'code',fields->>'amount' from base_mirror order by 1"),"1,2\n2,3\n2,3\nrecA,001,20\nrecB,002,30"),
  (true,format!("select record_id,fields->>'编号' from search_feishu_base({base_cn},'tblTyped','{SEARCH}') order by 1"),"rec1,001\nrec2,002"),
  (true,format!("select sum((fields->>'金额')::int) from search_lark_base({base_en},'tblTyped','{SEARCH}')"),"30"),

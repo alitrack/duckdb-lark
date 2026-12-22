@@ -97,3 +97,20 @@ FROM read_feishu_sheet('https://team.feishu.cn/sheets/TOKEN','tab!A2:B20');
 执行时配置 `FEISHU_BASE_WRITE_URL`、`FEISHU_BASE_WRITE_TABLE`、`FEISHU_BASE_WRITE_MODE=upsert` 和 `FEISHU_BASE_WRITE_KEY`，最后一项填主键列名。国际站换用 `LARK_` 前缀。按需授予更新和新增权限。调用 `upsert_feishu_base_records` 或 `upsert_lark_base_records`，在原四个参数后追加预览 ID 和两个新的、互异的小写 UUIDv4，依次用于新增、更新。执行时重新扫描，核对目标、输入及顺序、操作和匹配记录的 ID 与涉及的字段。预览 ID 不授予权限。只更新变化的非主键列，先更新并读回核验，再新增并读回核验。每组最多一次变更请求，不删除记录。
 
 请确保只有一个写入方。隐藏行、检查后的并发变更都可能造成重复或覆盖。跨请求没有事务保证。失败后先核对目标表，再重新预览，避免盲目重试。
+
+## 展开多维表格复杂字段（分支预览）
+
+`unnest_feishu_base(url, table_id, field_name)` 和 `unnest_lark_base(url, table_id, field_name)` 按字段名精确匹配，一次展开一列，每个元素返回一行。公共列为原记录 `record_id`、从 1 开始的 `item_index` 和元素序列化结果 `item_json`。字段缺失、null 和空数组返回零行。要保留父记录，可按 `record_id` 左连接。多个多值字段建议先分别聚合再关联，避免重复计数。[SQL 示例](examples/base_items.sql)
+
+| 字段类型 | 额外列 |
+|---|---|
+| 文本（1），字符串或文本片段 | `text`、`segment_type`、`link` |
+| 多选（4） | `label` |
+| 人员（11） | `user_id`、`name`、`en_name`、`email`、`avatar_url` |
+| 超链接（15） | `text`、`link` |
+| 附件（17） | `file_token`、`name`、`mime_type`、`size_bytes`、`url`、`tmp_url` |
+| 单向和双向关联（18、21） | `linked_record_id` |
+
+`item_index` 和 `size_bytes` 为 BIGINT，其余列为 VARCHAR。`user_id` 取自返回的 `id`。关联支持 ID 数组、含 `record_id` 的对象数组或包含 `link_record_ids` 数组的对象。部分富文本及其他结构可能不兼容，可用原始读取函数获取完整单元格 JSON。人员和附件信息可能敏感，扩展不访问返回的链接或下载文件。
+
+每次调用在绑定时读取字段定义和全部可见记录，`DESCRIBE` 和 `LIMIT 0` 也会读取，需要字段与记录读取权限。输入 ID 加字段 JSON、展开后的输出值各限 32 MiB，字符串按字节计，其他输出格各计 8 字节。最多输出 100 万格，实际内存占用可能更高。复杂字段仅支持读取。

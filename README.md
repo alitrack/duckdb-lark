@@ -133,3 +133,20 @@ References: [Feishu](https://open.feishu.cn/document/server-docs/docs/sheets-v3/
 For execution, set `FEISHU_BASE_WRITE_URL`, `FEISHU_BASE_WRITE_TABLE`, `FEISHU_BASE_WRITE_MODE=upsert` and `FEISHU_BASE_WRITE_KEY` to the approved target, mode and key column. Use the `LARK_` prefix for Lark. Allow record update and create as needed. Call `upsert_feishu_base_records` or `upsert_lark_base_records` with the same four arguments followed by the preview ID and two fresh, distinct lowercase UUIDv4 strings (create token, update token). The ID checks the target, ordered input, actions and matched IDs and submitted fields on a fresh scan. It grants no permissions. Only changed non-key fields are patched. Updates are verified before creates, with one request per nonempty group plus readback. No deletes.
 
 Use a single writer. Hidden rows and concurrent changes after checking can cause duplicates or lost updates. The API offers no transaction across these calls. On error inspect the destination and preview again before deciding how to proceed. Never blindly replay a mutation.
+
+## Expand complex Base fields (branch preview)
+
+`unnest_feishu_base(url, table_id, field_name)` and `unnest_lark_base(url, table_id, field_name)` return one row per item in one exact field. Each row has `record_id`, one-based `item_index` and `item_json` (the serialized element). Missing fields, nulls and empty arrays yield zero rows. Use a left join on `record_id` to retain their parents. Aggregate separate expansions before joining to avoid multiplying rows. [SQL examples](examples/base_items.sql)
+
+| Field type | Additional columns |
+|---|---|
+| Text (1), string or text segments | `text`, `segment_type`, `link` |
+| Multi-select (4) | `label` |
+| People (11) | `user_id`, `name`, `en_name`, `email`, `avatar_url` |
+| URL (15) | `text`, `link` |
+| Attachments (17) | `file_token`, `name`, `mime_type`, `size_bytes`, `url`, `tmp_url` |
+| Links (18, 21) | `linked_record_id` |
+
+`item_index` and `size_bytes` are BIGINT. Other columns are VARCHAR. User IDs come from the returned `id`. Links accept arrays of IDs or objects with `record_id`, or an object containing a `link_record_ids` array. Unsupported shapes can fail the query. Use the raw reader for complete cell JSON. Treat people and file metadata as sensitive. No URL is opened and no files are downloaded.
+
+Each call reads field metadata and all visible records at bind time, including for `DESCRIBE` and `LIMIT 0`. Requires field and record read scopes. Input IDs plus field JSON and expanded values each have a separate 32 MiB limit (strings in bytes, other output cells counted as eight bytes). At most one million output cells. Memory use can be higher. No complex writes.
