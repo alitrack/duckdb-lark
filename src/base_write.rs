@@ -1,4 +1,5 @@
 //! One explicit mutation followed by a separate read-only batch lookup.
+mod upsert;
 use crate::{
     base::valid_id,
     http::Api,
@@ -16,7 +17,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 const LIMIT: usize = 1024 * 1024;
 type Fields = BTreeMap<String, Value>;
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
     #[serde(
@@ -100,6 +101,17 @@ impl Write {
         if !valid_id(&table) || !uuid4(&key) {
             return Err("invalid table ID or lowercase UUIDv4 client token".into());
         }
+        let records = Self::records(payload, update)?;
+        Ok(Self {
+            lark,
+            update,
+            token,
+            table,
+            key,
+            records,
+        })
+    }
+    fn records(payload: &str, update: bool) -> Result<Vec<Record>, String> {
         if payload.len() > LIMIT {
             return Err("Base payload exceeds 1 MiB".into());
         }
@@ -128,40 +140,44 @@ impl Write {
         }) {
             return Err(BAD.into());
         }
-        Ok(Self {
-            lark,
-            update,
-            token,
-            table,
-            key,
-            records,
-        })
+        Ok(records)
     }
-    fn execute(&self) -> Result<String, String> {
+    fn authorize(&self, op: &str, business_key: Option<&str>) -> Result<(), String> {
         let prefix = if self.lark { "LARK" } else { "FEISHU" };
         let env = |k: &str| std::env::var(format!("{prefix}_BASE_WRITE_{k}")).ok();
-        let (op, scope) = if self.update {
-            ("update", "base:record:update")
-        } else {
-            ("create", "base:record:create")
-        };
         if env("URL")
             .and_then(|url| site::base(&url, self.lark).ok())
             .as_ref()
             != Some(&self.token)
             || env("TABLE").as_ref() != Some(&self.table)
             || env("MODE").as_deref() != Some(op)
+            || business_key.is_some_and(|key| env("KEY").as_deref() != Some(key))
         {
             return Err("Base write target not enabled for operation".into());
         }
-        let path = format!(
-            "/open-apis/bitable/v1/apps/{}/tables/{}/records/batch_",
-            self.token, self.table
-        );
+        Ok(())
+    }
+    fn body(&self) -> Result<Vec<u8>, String> {
         let body = serde_json::to_vec(&json!({"records":self.records})).map_err(|_| BAD)?;
         if body.len() > LIMIT {
             return Err("Base request exceeds 1 MiB".into());
         }
+        Ok(body)
+    }
+    fn execute(&self) -> Result<String, String> {
+        self.authorize(if self.update { "update" } else { "create" }, None)?;
+        self.submit(self.body()?, &self.records)
+    }
+    fn submit(&self, body: Vec<u8>, expected: &[Record]) -> Result<String, String> {
+        let (op, scope) = if self.update {
+            ("update", "base:record:update")
+        } else {
+            ("create", "base:record:create")
+        };
+        let path = format!(
+            "/open-apis/bitable/v1/apps/{}/tables/{}/records/batch_",
+            self.token, self.table
+        );
         let ack = Api::base_post(
             self.lark,
             scope,
@@ -186,10 +202,10 @@ impl Write {
         let body = serde_json::to_vec(&json!({"record_ids":ids})).map_err(|_| FAILED)?;
         let data = Api::base_post(self.lark, "base:record:read", &format!("{path}get"), body)
             .map_err(|_| FAILED)?;
-        self.verify(&ids, &data)?;
+        Self::verify(expected, &ids, &data)?;
         serde_json::to_string(&ids).map_err(|_| FAILED.into())
     }
-    fn verify(&self, ids: &[&str], data: &Value) -> Result<(), String> {
+    fn verify(expected: &[Record], ids: &[&str], data: &Value) -> Result<(), String> {
         for k in ["forbidden_record_ids", "absent_record_ids"] {
             if data
                 .get(k)
@@ -202,7 +218,7 @@ impl Write {
             .as_array()
             .filter(|rs| rs.len() == ids.len())
             .ok_or(FAILED)?;
-        for (r, id) in self.records.iter().zip(ids) {
+        for (r, id) in expected.iter().zip(ids) {
             let fields = rows
                 .iter()
                 .find(|row| row["record_id"] == *id)
@@ -278,6 +294,7 @@ quack_rs::table_scan_callback!(scan, |info, output| {
     }
 });
 pub unsafe fn register(con: &Connection) -> Result<(), ExtensionError> {
+    upsert::register(con)?;
     for (name, binder) in [
         (
             "create_feishu_base_records",

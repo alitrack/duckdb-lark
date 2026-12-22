@@ -149,6 +149,7 @@ dependencies = [
  "libduckdb-sys",
  "quack-rs",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "url",

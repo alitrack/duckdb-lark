@@ -17,6 +17,7 @@ url = "2"
 quack-rs = "=0.18.0"
 chrono = { version = "0.4.46", default-features = false, features = ["std"] }
 serde = { version = "1.0.230", features = ["derive"] }
+ring = "0.17.14"
 
 [features]
 fixtures = []

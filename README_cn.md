@@ -89,3 +89,11 @@ FROM read_feishu_sheet('https://team.feishu.cn/sheets/TOKEN','tab!A2:B20');
 ## 传统接口
 
 海外使用 `lark_sheets` 和 `read_lark_sheet`。读取函数加 `_raw` 请求公式并返回单元格 JSON 文本。一般模式返回未格式化值的文本，列名沿用原列字母，类型转换由 SQL 显式完成。每次最多 512 列、100 万格。短行尾部补 NULL，整行缺失、版本变化或范围不符会中止。请先完成临时表再发布报表。飞书短期令牌读取已做真实租户验证，自动续期使用本地回放，海外站待实测。不保证跨请求事务快照。详见 [英文文档](README.md)。
+
+## 按业务主键新增或更新（分支预览）
+
+用 `preview_feishu_base_upsert(url, table_id, key, payload)` 或 `preview_lark_base_upsert` [预览订单变更](examples/base_upsert.sql)。输入沿用新增记录格式，不带记录 ID，每批 1–100 条，输入和每个请求体各限 1 MiB。返回 `create_count`、`update_count`、`skip_count`、`plan_id` 和按输入顺序排列的 JSON `actions`。预览需要字段和记录读取权限，会扫描整张可见表。请使用能看到全表的身份。最多 512 个字段，记录 ID 与字段 JSON 合计最多 32 MiB。两侧主键必须是唯一的非空文本，区分大小写，拒绝首尾空白及富文本主键。仅支持标量文本、数字和复选框。
+
+执行时配置 `FEISHU_BASE_WRITE_URL`、`FEISHU_BASE_WRITE_TABLE`、`FEISHU_BASE_WRITE_MODE=upsert` 和 `FEISHU_BASE_WRITE_KEY`，最后一项填主键列名。国际站换用 `LARK_` 前缀。按需授予更新和新增权限。调用 `upsert_feishu_base_records` 或 `upsert_lark_base_records`，在原四个参数后追加预览 ID 和两个新的、互异的小写 UUIDv4，依次用于新增、更新。执行时重新扫描，核对目标、输入及顺序、操作和匹配记录的 ID 与涉及的字段。预览 ID 不授予权限。只更新变化的非主键列，先更新并读回核验，再新增并读回核验。每组最多一次变更请求，不删除记录。
+
+请确保只有一个写入方。隐藏行、检查后的并发变更都可能造成重复或覆盖。跨请求没有事务保证。失败后先核对目标表，再重新预览，避免盲目重试。
