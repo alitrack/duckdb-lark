@@ -1,4 +1,5 @@
 //! One explicit mutation followed by a separate read-only batch lookup.
+mod complex;
 mod upsert;
 use crate::{
     base::valid_id,
@@ -294,6 +295,7 @@ quack_rs::table_scan_callback!(scan, |info, output| {
     }
 });
 pub unsafe fn register(con: &Connection) -> Result<(), ExtensionError> {
+    complex::register(con)?;
     upsert::register(con)?;
     for (name, binder) in [
         (

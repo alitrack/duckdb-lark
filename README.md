@@ -149,4 +149,23 @@ Use a single writer. Hidden rows and concurrent changes after checking can cause
 
 `item_index` and `size_bytes` are BIGINT. Other columns are VARCHAR. User IDs come from the returned `id`. Links accept arrays of IDs or objects with `record_id`, or an object containing a `link_record_ids` array. Unsupported shapes can fail the query. Use the raw reader for complete cell JSON. Treat people and file metadata as sensitive. No URL is opened and no files are downloaded.
 
-Each call reads field metadata and all visible records at bind time, including for `DESCRIBE` and `LIMIT 0`. Requires field and record read scopes. Input IDs plus field JSON and expanded values each have a separate 32 MiB limit (strings in bytes, other output cells counted as eight bytes). At most one million output cells. Memory use can be higher. No complex writes.
+Each call reads field metadata and all visible records at bind time, including for `DESCRIBE` and `LIMIT 0`. Requires field and record read scopes. Input IDs plus field JSON and expanded values each have a separate 32 MiB limit (strings in bytes, other output cells counted as eight bytes). At most one million output cells. Memory use can be higher. These expansion functions are read-only.
+
+## Update structured Base fields (branch preview)
+
+`update_feishu_base_complex_records(url, table_id, payload, client_token)` and `update_lark_base_complex_records(...)` update existing records with multi-select (4), people (11), URL (15) and link (18/21) values. [SQL example](examples/base_complex_write.sql)
+
+The payload is a JSON array of 1–100 `{"record_id": "...", "fields": {...}}` objects with unique record IDs and 1–512 structured fields per record. Input and encoded request are each limited to 1 MiB. Values must be arrays or objects; scalar fields use `update_*_base_records`. Field names must match the table schema.
+
+| Field type | Value |
+|---|---|
+| Multi-select (4) | string array, up to 1000 unique option names |
+| People (11) | `[{"id": "..."}]`, up to 1000 unique IDs (ASCII letters, digits, `_` or `-`, at most 128 bytes) |
+| URL (15) | `{"text": "...", "link": "..."}` with both non-empty |
+| Link (18, 21) | record ID array or `{"link_record_ids": [...]}`, up to 500 unique IDs |
+
+An empty array clears multi-select, people and link values. The extension reads field definitions first (`base:field:read`) and rejects unknown fields, unsupported types, malformed values and duplicates before sending the update. Unknown multi-select labels may create new options on the remote table. Duplex links can also change the peer table's backlink field.
+
+Execution requires `<SITE>_BASE_WRITE_URL`, `<SITE>_BASE_WRITE_TABLE` and `<SITE>_BASE_WRITE_MODE=complex-update` (use `LARK_` for Lark). `base:record:update` is needed for the write and `base:record:read` for readback. The update is sent at most once with the supplied lowercase UUIDv4 client token; the following `batch_get` is not retried automatically. Readback compares people, multi-select and links as sets and URL values exactly. Attachments, rich text, deletes and scalar mixing are not included. Never replay after an uncertain failure.
+
+Use the default `open_id` for people. Field and option names are limited to 1024 bytes each and the table to 512 fields. URL text and address each allow up to 50,000 characters and reject a leading `=` after whitespace. Use HTTP(S) addresses without credentials or whitespace. Clearing requires an explicit empty list or null on readback. A missing field or a partial link list marked `has_more` fails verification even if the update succeeded. Inspect the destination before retrying.

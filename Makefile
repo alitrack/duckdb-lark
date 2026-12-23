@@ -58,5 +58,7 @@ e2e: smoke
 	DUCKDB=$(DUCKDB) build/writeback
 	rustc --edition=2021 tools/base_write.rs -o build/base_write$(if $(filter Windows_NT,$(OS)),.exe)
 	DUCKDB=$(DUCKDB) build/base_write
+	rustc --edition=2021 tools/complex_write.rs -o build/complex_write$(if $(filter Windows_NT,$(OS)),.exe)
+	DUCKDB=$(DUCKDB) build/complex_write
 	rustc --edition=2021 tools/upsert.rs -o build/upsert$(if $(filter Windows_NT,$(OS)),.exe)
 	DUCKDB=$(DUCKDB) build/upsert
