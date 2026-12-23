@@ -71,7 +71,7 @@ duckdb -unsigned -bail mirror.duckdb -cmd "LOAD './build/release/lark.duckdb_ext
 - 已有短期令牌时，设置 `FEISHU_ACCESS_TOKEN`，省略 Bearer 前缀。非空令牌优先，失效时不会自动换用应用身份。
 - 自建应用自动续期时，取消上述变量并设置 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`。`FEISHU_SHEETS_SCOPE` 默认只申请 `sheets:spreadsheet:readonly`。仅开通读写权限的应用可显式指定 `sheets:spreadsheet`。这会申请权限更大的令牌，仍需显式指定写入目标才能写表。
 
-每站在进程内存中分别缓存电子表格、知识库、素材下载和六种多维表格权限对应的应用凭据与令牌。请求时按有效期的 10% 提前续期，取整秒，最多提前 60 秒。JSON GET 请求遇到 HTTP 401 或接口码 99991663 触发一次重新取令牌和重试，403 直接报错。轮换凭据后重启宿主清空缓存。当前 C API 版本没有注册 `CREATE SECRET` 类型。所有 SQL 共享进程身份，禁止用于不可信或多租户 SQL。链接可能进入 SQL 历史。
+每站在进程内存中分别缓存电子表格、知识库、新版云文档、素材下载和六种多维表格权限对应的应用凭据与令牌。请求时按有效期的 10% 提前续期，取整秒，最多提前 60 秒。JSON GET 请求遇到 HTTP 401 或接口码 99991663 触发一次重新取令牌和重试，403 直接报错。轮换凭据后重启宿主清空缓存。当前 C API 版本没有注册 `CREATE SECRET` 类型。所有 SQL 共享进程身份，禁止用于不可信或多租户 SQL。链接可能进入 SQL 历史。
 
 ```sql
 LOAD './build/lark.duckdb_extension';
@@ -156,6 +156,12 @@ FROM read_feishu_sheet('https://team.feishu.cn/sheets/TOKEN','tab!A2:B20');
 
 [SQL 示例](examples/wiki.sql) 使用 `feishu_wiki_spaces()` 列出可见空间，`feishu_wiki_nodes(space_id, parent_node_token)` 列出一层节点，`resolve_feishu_wiki(url)` 解析链接。国际站对应 `lark_wiki_spaces()`、`lark_wiki_nodes(...)`、`resolve_lark_wiki(url)`。托管 OAuth 请求 `wiki:wiki:readonly`，每站独立缓存。可见范围取决于调用身份和空间权限。
 
-空间 ID 传数字字符串，根目录的父节点传 `''`。解析函数只接受对应站点的 HTTPS `/wiki/<node_token>` 链接，忽略查询参数和片段。所有列均为 VARCHAR，包括 `has_child` 和 `raw_json`。快捷方式通过 `obj_type` 和 `obj_token` 定位底层资源，读取仍需对应的电子表格或多维表格权限。暂不支持递归遍历、`my_library` 别名、文档正文和知识库写入。
+空间 ID 传数字字符串，根目录的父节点传 `''`。解析函数只接受对应站点的 HTTPS `/wiki/<node_token>` 链接，忽略查询参数和片段。所有列均为 VARCHAR，包括 `has_child` 和 `raw_json`。快捷方式通过 `obj_type` 和 `obj_token` 定位底层资源，读取仍需对应的电子表格或多维表格权限。暂不支持递归遍历、`my_library` 别名和知识库写入。
 
 [空间](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space/list)和[节点](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space-node/list)每页请求 50 条，每次扫描最多 1000 页，游标最多 4096 字节，每次响应最多 12 MiB。分页异常或 ID 重复时报错。
+
+## 读取新版云文档（开发分支）
+
+`feishu_doc_info(url)` 返回标题、文档 ID、版本和元数据 JSON，`read_feishu_doc(url)` 返回纯文本，`feishu_doc_blocks(url)` 每行返回一个块。国际站对应 `lark_doc_info`、`read_lark_doc`、`lark_doc_blocks`。接受本站 HTTPS `/docx/` 直链和指向 `docx` 的 `/wiki/` 链接。不支持旧版 `/doc/` 或写入。托管 OAuth 请求 `docx:document:readonly`，知识库链接还需 `wiki:wiki:readonly` 和相应资源的访问权限。
+
+[示例](examples/docs.sql) 提取段落、标题和列表中的普通文字。列类型均为 VARCHAR，按 `block_index::BIGINT` 排序可恢复从 1 开始的接口返回顺序。`parent_id`、`children`（有值时为 JSON 数组）和 `raw_json` 保留结构。块扫描先读取[元数据](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/get)，再按同一版本[分页](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/list)。并发编辑可能导致需要历史版本权限，版本不可读时查询报错。[纯文本](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/raw_content) 独立读取，无法指定版本。每页 100 块，每次扫描最多 1000 页，游标最多 4096 字节，单次响应最多 12 MiB。

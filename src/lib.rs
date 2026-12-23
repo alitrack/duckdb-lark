@@ -4,6 +4,7 @@ mod auth;
 mod auto;
 mod base;
 mod base_write;
+mod docs;
 mod http;
 mod range;
 mod sheets;
@@ -21,6 +22,7 @@ enum Source {
     Sheet(Reader),
     Base(base::Reader),
     Wiki(wiki::Reader),
+    Docs(docs::Reader),
 }
 impl Source {
     fn page(&mut self) -> Result<Rows, String> {
@@ -28,6 +30,7 @@ impl Source {
             Self::Sheet(r) => r.page(),
             Self::Base(r) => r.page(),
             Self::Wiki(r) => r.page(),
+            Self::Docs(r) => r.page(),
         }
     }
 }
@@ -156,6 +159,7 @@ unsafe fn register(con: &Connection) -> Result<(), ExtensionError> {
         }
         con.register_table(f.bind(bind).init(init).scan(scan))?;
     }
+    docs::register(con)?;
     wiki::register(con)?;
     attachment::register(con)?;
     base::register(con)?;
