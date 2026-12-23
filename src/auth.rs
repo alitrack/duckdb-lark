@@ -25,7 +25,7 @@ struct Entry {
     token: Arc<String>,
     until: Instant,
 }
-static CACHE: [Mutex<Option<Entry>>; 16] = [const { Mutex::new(None) }; 16];
+static CACHE: [Mutex<Option<Entry>>; 18] = [const { Mutex::new(None) }; 18];
 fn slot(app: &App, lark: bool) -> &'static Mutex<Option<Entry>> {
     let resource = match app.scope.as_str() {
         "base:table:read" => 1,
@@ -35,6 +35,7 @@ fn slot(app: &App, lark: bool) -> &'static Mutex<Option<Entry>> {
         "base:record:create" => 5,
         "base:record:update" => 6,
         "docs:document.media:download" => 7,
+        "wiki:wiki:readonly" => 8,
         _ => 0,
     };
     &CACHE[2 * resource + lark as usize]
@@ -226,6 +227,7 @@ mod tests {
                 "base:view:read",
                 "base:record:read",
                 "docs:document.media:download",
+                "wiki:wiki:readonly",
             ] {
                 let auth = select(lark, Some(scope), |k| match k.split_once('_')?.1 {
                     "APP_ID" | "APP_SECRET" => Some("fixture".to_owned()),
@@ -241,7 +243,7 @@ mod tests {
                 assert!(slots.insert(std::ptr::from_ref(slot(&app, site))));
             }
         }
-        assert_eq!(slots.len(), 10);
+        assert_eq!(slots.len(), 12);
     }
     #[test]
     fn stale_failure_keeps_new_token() {

@@ -71,7 +71,7 @@ duckdb -unsigned -bail mirror.duckdb -cmd "LOAD './build/release/lark.duckdb_ext
 - 已有短期令牌时，设置 `FEISHU_ACCESS_TOKEN`，省略 Bearer 前缀。非空令牌优先，失效时不会自动换用应用身份。
 - 自建应用自动续期时，取消上述变量并设置 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`。`FEISHU_SHEETS_SCOPE` 默认只申请 `sheets:spreadsheet:readonly`。仅开通读写权限的应用可显式指定 `sheets:spreadsheet`。这会申请权限更大的令牌，仍需显式指定写入目标才能写表。
 
-每站在进程内存中分别缓存电子表格、素材下载和六种多维表格权限对应的应用凭据与令牌。请求时按有效期的 10% 提前续期，取整秒，最多提前 60 秒。JSON GET 请求遇到 HTTP 401 或接口码 99991663 触发一次重新取令牌和重试，403 直接报错。轮换凭据后重启宿主清空缓存。当前 C API 版本没有注册 `CREATE SECRET` 类型。所有 SQL 共享进程身份，禁止用于不可信或多租户 SQL。链接可能进入 SQL 历史。
+每站在进程内存中分别缓存电子表格、知识库、素材下载和六种多维表格权限对应的应用凭据与令牌。请求时按有效期的 10% 提前续期，取整秒，最多提前 60 秒。JSON GET 请求遇到 HTTP 401 或接口码 99991663 触发一次重新取令牌和重试，403 直接报错。轮换凭据后重启宿主清空缓存。当前 C API 版本没有注册 `CREATE SECRET` 类型。所有 SQL 共享进程身份，禁止用于不可信或多租户 SQL。链接可能进入 SQL 历史。
 
 ```sql
 LOAD './build/lark.duckdb_extension';
@@ -151,3 +151,11 @@ FROM read_feishu_sheet('https://team.feishu.cn/sheets/TOKEN','tab!A2:B20');
 先[查询附件元数据](examples/base_attachment.sql)，再调用 `download_feishu_base_attachment(file_token, size_bytes)` 或 `download_lark_base_attachment(file_token, size_bytes)`。宿主必须通过 `FEISHU_BASE_ATTACHMENT_TOKEN` 或 `LARK_BASE_ATTACHMENT_TOKEN` 放行一个完全匹配的文件标识，默认关闭。授权范围为整个可信进程内的这一个素材，不检查它属于哪张表。不要向不可信 SQL 开放进程。
 
 [素材接口](https://open.feishu.cn/document/server-docs/docs/drive-v1/media/download)要求有下载权限。托管 OAuth 请求 `docs:document.media:download`，HTTP 401 时只刷新重试一次。标识限 1–128 个 ASCII 字母或数字，须给出准确字节数，允许 0–16 MiB。扫描时只请求固定站点，返回一行 `size_bytes BIGINT` 和 `content BLOB`，内容保存在内存中。重定向、分段响应、带内容编码、缺少 Content-Disposition 或大小不符都会报错。不写磁盘，不上传，不支持高级权限要求的 `extra` 参数。调用方合计请遵守每秒 5 次的服务限制。
+
+## Wiki 知识库发现（开发分支）
+
+[SQL 示例](examples/wiki.sql) 使用 `feishu_wiki_spaces()` 列出可见空间，`feishu_wiki_nodes(space_id, parent_node_token)` 列出一层节点，`resolve_feishu_wiki(url)` 解析链接。国际站对应 `lark_wiki_spaces()`、`lark_wiki_nodes(...)`、`resolve_lark_wiki(url)`。托管 OAuth 请求 `wiki:wiki:readonly`，每站独立缓存。可见范围取决于调用身份和空间权限。
+
+空间 ID 传数字字符串，根目录的父节点传 `''`。解析函数只接受对应站点的 HTTPS `/wiki/<node_token>` 链接，忽略查询参数和片段。所有列均为 VARCHAR，包括 `has_child` 和 `raw_json`。快捷方式通过 `obj_type` 和 `obj_token` 定位底层资源，读取仍需对应的电子表格或多维表格权限。暂不支持递归遍历、`my_library` 别名、文档正文和知识库写入。
+
+[空间](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space/list)和[节点](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space-node/list)每页请求 50 条，每次扫描最多 1000 页，游标最多 4096 字节，每次响应最多 12 MiB。分页异常或 ID 重复时报错。

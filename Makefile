@@ -66,3 +66,5 @@ e2e: smoke
 	DUCKDB=$(DUCKDB) build/attachment
 	rustc --edition=2021 tools/checkpoint.rs -o build/checkpoint$(if $(filter Windows_NT,$(OS)),.exe)
 	DUCKDB=$(DUCKDB) build/checkpoint
+	rustc --edition=2021 tools/wiki.rs -o build/wiki$(if $(filter Windows_NT,$(OS)),.exe)
+	DUCKDB=$(DUCKDB) build/wiki

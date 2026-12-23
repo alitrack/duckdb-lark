@@ -39,7 +39,7 @@ pub fn base(link: &str, lark: bool) -> Result<String, String> {
     parse_path(link, lark, "base/")
 }
 
-fn parse_path(link: &str, lark: bool, prefix: &str) -> Result<String, String> {
+pub(crate) fn parse_path(link: &str, lark: bool, prefix: &str) -> Result<String, String> {
     let invalid = || "invalid link".to_owned();
     if link.contains('\\') || link.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(invalid());

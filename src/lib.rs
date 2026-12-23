@@ -8,6 +8,7 @@ mod http;
 mod range;
 mod sheets;
 mod site;
+mod wiki;
 mod writeback;
 use quack_rs::{
     connection::{Connection, Registrar},
@@ -19,12 +20,14 @@ use sheets::{Plan, Reader, Rows};
 enum Source {
     Sheet(Reader),
     Base(base::Reader),
+    Wiki(wiki::Reader),
 }
 impl Source {
     fn page(&mut self) -> Result<Rows, String> {
         match self {
             Self::Sheet(r) => r.page(),
             Self::Base(r) => r.page(),
+            Self::Wiki(r) => r.page(),
         }
     }
 }
@@ -153,6 +156,7 @@ unsafe fn register(con: &Connection) -> Result<(), ExtensionError> {
         }
         con.register_table(f.bind(bind).init(init).scan(scan))?;
     }
+    wiki::register(con)?;
     attachment::register(con)?;
     base::register(con)?;
     auto::register(con)?;
