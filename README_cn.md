@@ -156,7 +156,7 @@ FROM read_feishu_sheet('https://team.feishu.cn/sheets/TOKEN','tab!A2:B20');
 
 [SQL 示例](examples/wiki.sql) 使用 `feishu_wiki_spaces()` 列出可见空间，`feishu_wiki_nodes(space_id, parent_node_token)` 列出一层节点，`resolve_feishu_wiki(url)` 解析链接。国际站对应 `lark_wiki_spaces()`、`lark_wiki_nodes(...)`、`resolve_lark_wiki(url)`。托管 OAuth 请求 `wiki:wiki:readonly`，每站独立缓存。可见范围取决于调用身份和空间权限。
 
-空间 ID 传数字字符串，根目录的父节点传 `''`。解析函数只接受对应站点的 HTTPS `/wiki/<node_token>` 链接，忽略查询参数和片段。所有列均为 VARCHAR，包括 `has_child` 和 `raw_json`。快捷方式通过 `obj_type` 和 `obj_token` 定位底层资源，读取仍需对应的电子表格或多维表格权限。暂不支持递归遍历、`my_library` 别名和知识库写入。
+空间 ID 传数字字符串，根目录的父节点传 `''`。解析函数只接受对应站点的 HTTPS `/wiki/<node_token>` 链接，忽略查询参数和片段。所有列均为 VARCHAR，包括 `has_child` 和 `raw_json`。快捷方式通过 `obj_type` 和 `obj_token` 定位底层资源，读取仍需对应的电子表格或多维表格权限。递归遍历见下方目录树函数。暂不支持 `my_library` 别名和知识库写入。
 
 [空间](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space/list)和[节点](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space-node/list)每页请求 50 条，每次扫描最多 1000 页，游标最多 4096 字节，每次响应最多 12 MiB。分页异常或 ID 重复时报错。
 
@@ -173,3 +173,11 @@ FROM read_feishu_sheet('https://team.feishu.cn/sheets/TOKEN','tab!A2:B20');
 按 `document_id`、`revision_id`、`table_id` 区分表格。`row_no` 和 `column_no` 从 1 开始，按[先行后列](https://open.feishu.cn/document/ukTMukTMukTM/uUDN04SN0QjL1QDN/document-docx/docx-v1/faq)排列，排序时转整数。`cell_id` 和 `child_ids` 标识单元格及直接子块。`cell_text` 按子块顺序拼接普通文字，块之间插入换行。非文本元素、不支持的块和嵌套内容会标记 `text_partial`，富文本请查原始块。`merge_json` 保留接口按位置返回的合并信息，不展开或填充合并区域。
 
 扫描先缓存同一版本的所有块。序列化后的块 JSON 合计超过 32 MiB、行列数与格子数不符、单元格引用缺失或重复、父节点不符、非空合并数组长度不符均报错。
+
+### 递归列出知识库目录
+
+`feishu_wiki_tree(space_id, max_depth, max_nodes)` 和 `lark_wiki_tree(...)` 从一个空间的根目录逐层读取可见节点，沿用单层读取的 Wiki 权限。空间 ID 传数字字符串，深度上限为 1–64（第一级为 1），节点上限为 1–10000，快捷方式也计入。[示例](examples/wiki_tree.sql) 一次读取后复用结果，每份新版文档只选一个入口。
+
+在原有九列后增加 `depth`、`title_path`、`token_path`、`resource_count`，所有列均为 VARCHAR。两条路径都是包含当前节点的 JSON 数组，缺失标题保留为 null。`resource_count` 统计本次扫描中相同 `(obj_type, obj_token)` 的出现次数。仅按 `has_child` 和节点自身标识展开，不跨空间追踪快捷方式目标。
+
+完整收集后才返回数据。节点标识重复（含循环）、缺少 `has_child`、达到深度上限仍有子节点、节点超限、全树超过 1000 页或输出预算超过 32 MiB（各字段 UTF-8 字节数加每行预留 5 字节计数）均报错。正数 LIMIT 不减少遍历请求。正式构建每次翻页或更换父节点前等待 610 毫秒，参考[飞书频率限制](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space-node/list)，并发调用方需协调总配额。结果受权限和遍历期间目录变更影响。

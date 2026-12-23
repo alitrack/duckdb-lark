@@ -70,3 +70,5 @@ e2e: smoke
 	DUCKDB=$(DUCKDB) build/wiki
 	rustc --edition=2021 tools/docs.rs -o build/docs$(if $(filter Windows_NT,$(OS)),.exe)
 	DUCKDB=$(DUCKDB) build/docs
+	rustc --edition=2021 tools/wiki_tree.rs -o build/wiki_tree$(if $(filter Windows_NT,$(OS)),.exe)
+	DUCKDB=$(DUCKDB) build/wiki_tree

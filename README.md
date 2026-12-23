@@ -192,7 +192,7 @@ The [media API](https://open.feishu.cn/document/server-docs/docs/drive-v1/media/
 
 [SQL examples](examples/wiki.sql) use `feishu_wiki_spaces()`, `feishu_wiki_nodes(space_id, parent_node_token)` and `resolve_feishu_wiki(url)`. International equivalents are `lark_wiki_spaces()`, `lark_wiki_nodes(...)` and `resolve_lark_wiki(url)`. Managed OAuth requests `wiki:wiki:readonly` in its own cache slot per site. Results depend on the caller’s membership and visibility.
 
-Use a numeric space ID as text and `''` for the root. Each call lists one level. Resolve an HTTPS `/wiki/<node_token>` link on the matching site. Query and fragment are ignored. All columns are VARCHAR, including `has_child` and `raw_json`. For shortcuts, use `obj_type` and `obj_token` to select the underlying resource. Reading it requires separate Sheets or Base access. No recursive traversal, `my_library` alias or Wiki writes.
+Use a numeric space ID as text and `''` for the root. Each call lists one level. Resolve an HTTPS `/wiki/<node_token>` link on the matching site. Query and fragment are ignored. All columns are VARCHAR, including `has_child` and `raw_json`. For shortcuts, use `obj_type` and `obj_token` to select the underlying resource. Reading it requires separate Sheets or Base access. Use the tree functions below for recursive traversal. The `my_library` alias and Wiki writes are unsupported.
 
 [Spaces](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space/list) and [nodes](https://open.larksuite.com/document/server-docs/docs/wiki-v2/space-node/list) request 50 items per page. Limits are 1,000 pages per scan, 4,096 bytes per cursor and 12 MiB per response. Invalid pagination and duplicate IDs fail the scan.
 
@@ -209,3 +209,11 @@ Use `feishu_doc_info(url)` for title, document ID, revision and metadata JSON, `
 Group by `document_id`, `revision_id` and `table_id`. Cast `row_no` and `column_no` to integers for one-based [row-major order](https://open.feishu.cn/document/ukTMukTMukTM/uUDN04SN0QjL1QDN/document-docx/docx-v1/faq). `cell_id` and `child_ids` identify the cell and its direct blocks. `cell_text` joins ordinary text runs in child order with newlines between blocks. Check `text_partial` for non-text elements, unsupported blocks and nested content. Use the block reader for rich content. `merge_json` preserves the corresponding merge entry when supplied. Spans are not expanded or interpreted.
 
 The scan buffers a single revision before returning rows. Above 32 MiB of serialized block JSON, mismatched dimensions, missing or reused cell references, inconsistent parents or nonempty merge arrays of the wrong length cause errors.
+
+### Recursive Wiki inventory
+
+`feishu_wiki_tree(space_id, max_depth, max_nodes)` and `lark_wiki_tree(...)` list one visible space breadth first using the same Wiki identity as the one-level reader. Pass the numeric space ID as VARCHAR, depth 1–64 (top level is 1) and 1–10,000 nodes including shortcuts. The [example](examples/wiki_tree.sql) materializes once and selects one placement per document.
+
+The nine node columns are followed by `depth`, `title_path`, `token_path` and `resource_count`, all VARCHAR. Both paths are JSON arrays including the node itself. Missing titles remain null. `resource_count` counts all placements with the same `(obj_type, obj_token)` in this scan. Only `has_child` nodes are expanded by their own node token. Shortcut targets are never followed into another space.
+
+The scan gathers all rows before returning data. It fails on repeated node tokens (including cycles), missing `has_child`, a child flag at the depth limit, excess nodes, more than 1,000 listing pages across the tree, or a 32 MiB output budget (UTF-8 field lengths plus five bytes per count). Positive SQL LIMIT does not reduce traversal. Production scans pause 610 ms between listing pages to accommodate the [Feishu quota](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space-node/list). Coordinate quotas across callers. Results reflect visible nodes during traversal. Concurrent edits can change the inventory.

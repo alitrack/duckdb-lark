@@ -1,3 +1,4 @@
+mod tree;
 use crate::base::valid_id;
 use crate::{
     http::{Api, Failure},
@@ -24,6 +25,7 @@ struct Plan {
     kind: Kind,
     id: String,
     parent: String,
+    bounds: Option<(usize, usize)>,
 }
 fn space(s: &str) -> bool {
     !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_digit())
@@ -40,7 +42,9 @@ unsafe fn bind_plan(b: &BindInfo, lark: bool, kind: Kind) -> Result<Plan, String
         Kind::Spaces => {}
         Kind::Nodes => {
             id = param(0)?;
-            parent = param(1)?;
+            if b.parameter_count() == 2 {
+                parent = param(1)?;
+            }
             if !space(&id) || (!parent.is_empty() && !valid_id(&parent)) {
                 return Err("invalid Wiki space or parent".into());
             }
@@ -65,7 +69,26 @@ unsafe fn bind_plan(b: &BindInfo, lark: bool, kind: Kind) -> Result<Plan, String
     for c in columns {
         b.add_result_column(c, TypeId::Varchar);
     }
+    let bounds = if b.parameter_count() == 3 {
+        let depth = b
+            .get_parameter_value(1)
+            .as_i64()
+            .filter(|x| (1..=64).contains(x))
+            .ok_or("Wiki max_depth must be 1..64")?;
+        let nodes = b
+            .get_parameter_value(2)
+            .as_i64()
+            .filter(|x| (1..=10000).contains(x))
+            .ok_or("Wiki max_nodes must be 1..10000")?;
+        for c in ["depth", "title_path", "token_path", "resource_count"] {
+            b.add_result_column(c, TypeId::Varchar);
+        }
+        Some((depth as usize, nodes as usize))
+    } else {
+        None
+    };
     Ok(Plan {
+        bounds,
         lark,
         kind,
         id,
@@ -156,7 +179,17 @@ impl Reader {
         ])
     }
     pub(crate) fn page(&mut self) -> Result<Rows, String> {
-        while self.pages == 0 || self.cursor.is_some() {
+        if let Some((depth, nodes)) = self.plan.bounds {
+            if self.pages != 0 {
+                return Ok(vec![]);
+            }
+            return tree::walk(self, depth, nodes);
+        }
+        self.list_page(self.pages == 0)
+    }
+    fn list_page(&mut self, mut first: bool) -> Result<Rows, String> {
+        while first || self.cursor.is_some() {
+            first = false;
             if self.pages >= 1000 {
                 return Err("Wiki page limit (1000)".into());
             }
@@ -177,6 +210,11 @@ impl Reader {
                 if let Some(t) = self.cursor.take() {
                     q.append_pair("page_token", &t);
                 }
+            }
+            // Space node listing has a 100 requests/minute quota on Feishu.
+            #[cfg(not(feature = "fixtures"))]
+            if self.plan.bounds.is_some() && self.pages > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(610));
             }
             let data = self
                 .api
@@ -260,12 +298,18 @@ pub unsafe fn register(con: &Connection) -> Result<(), ExtensionError> {
         ("lark_wiki_spaces", lark_wiki_spaces, 0),
         ("feishu_wiki_nodes", feishu_wiki_nodes, 2),
         ("lark_wiki_nodes", lark_wiki_nodes, 2),
+        ("feishu_wiki_tree", feishu_wiki_nodes, 3),
+        ("lark_wiki_tree", lark_wiki_nodes, 3),
         ("resolve_feishu_wiki", resolve_feishu_wiki, 1),
         ("resolve_lark_wiki", resolve_lark_wiki, 1),
     ] {
         let mut f = TableFunctionBuilder::new(name);
-        for _ in 0..arity {
-            f = f.param(TypeId::Varchar);
+        for i in 0..arity {
+            f = f.param(if arity == 3 && i > 0 {
+                TypeId::BigInt
+            } else {
+                TypeId::Varchar
+            });
         }
         con.register_table(f.bind(bind).init(init).scan(crate::scan))?;
     }
