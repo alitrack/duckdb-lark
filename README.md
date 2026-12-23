@@ -77,6 +77,18 @@ Search sends the same read-only POST body on every page and retry. It shares the
 
 [Incremental local mirror](examples/base_incremental.sql) uses a publisher-maintained, globally increasing numeric `revision_no` and a dedicated DuckDB database per source. It re-reads ties and merges by record ID. Late lower revisions and remote deletes require reconciliation. Run in a persistent database with the branch loaded and `FEISHU_BASE_URL` and `FEISHU_BASE_TABLE` set. Roll back the local transaction on failure.
 
+### Resume a local mirror after interruption
+
+[Checkpoint SQL](examples/base_checkpoint.sql) runs one window per invocation with the branch build and DuckDB CLI (tested on 2.0.1). Use a fresh persistent database per source and identity, one writer, fixed permissions and a stable source during pagination. It creates `sync_records` and `sync_progress` independently of the earlier `base_mirror` example. Keep `revision_no`, `code` and `amount` in the source. The publisher must assign positive global integer revisions (up to 15 digits), advance them on every change, and certify a complete upper bound. Never guess this bound from local time. Late lower revisions need a full scan.
+
+Set `BASE_SYNC_SITE` (`feishu` or `lark`), `BASE_SYNC_URL` (direct Base URL), `BASE_SYNC_TABLE` (table ID), `BASE_SYNC_MODE` (`delta` or `full`) and `BASE_SYNC_THROUGH` (sealed revision). With host authentication configured, run from the checkout using a trusted local build.
+
+```sh
+duckdb -unsigned -bail mirror.duckdb -cmd "LOAD './build/release/lark.duckdb_extension'" < examples/base_checkpoint.sql
+```
+
+`delta` includes both boundaries. The checkpoint advances even for empty windows and commits atomically with the records. Retry the same window after failure, starting from its first page. `full` reads all visible rows without a revision filter. Use a bound covering the entire scan. Inspect `SELECT * FROM sync_records WHERE missing` for possible deletions or visibility changes. No rows are deleted. Reappearing rows clear the flag. Source URL, site or table changes are rejected. The source identifier does not track permission changes.
+
 ## Sheets credentials
 
 Inject environment variables through your host secret manager. Replace `FEISHU_` with `LARK_` for Lark. Grant the app or user access to the document as well as Sheets API permissions.

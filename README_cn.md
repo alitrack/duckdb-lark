@@ -36,6 +36,18 @@ ORDER BY "金额" DESC;
 
 [增量同步示例](examples/base_incremental.sql) 将远端数据按记录 ID 合并到本地表。每个来源单独使用一个持久化数据库，设置 `FEISHU_BASE_URL`、`FEISHU_BASE_TABLE`。源表需要由发布方维护全局递增的正整数数字字段 `revision_no`。同步时重读上次最大版本，避免漏掉同版本记录。迟到的低版本数据和远端硬删除需要另行全表核对。失败时回滚本地事务。
 
+### 中断后恢复本地镜像
+
+[断点同步 SQL](examples/base_checkpoint.sql) 每次处理一个版本区间，使用分支构建和 DuckDB CLI，已在 2.0.1 测试。每个来源和身份使用独立的新文件数据库，单写入进程，保持权限和分页期间的数据稳定。它独立创建 `sync_records` 和 `sync_progress`，不接管旧示例的 `base_mirror`。源表需有 `revision_no`、`code`、`amount`。发布方必须维护全局递增的正整数版本（最多 15 位），每次变更都更新版本，并确认截至指定上限的数据已全部发布。不能用本机时间猜上限。迟到的低版本记录需要全量核对。
+
+设置 `BASE_SYNC_SITE`（`feishu` 或 `lark`）、`BASE_SYNC_URL`（多维表格直链）、`BASE_SYNC_TABLE`（表 ID）、`BASE_SYNC_MODE`（`delta` 或 `full`）和 `BASE_SYNC_THROUGH`（已发布完整的版本上限）。宿主配置认证后，在仓库目录使用可信本地构建执行。
+
+```sh
+duckdb -unsigned -bail mirror.duckdb -cmd "LOAD './build/release/lark.duckdb_extension'" < examples/base_checkpoint.sql
+```
+
+`delta` 重读两端边界，空区间也推进进度，数据与进度一起提交。失败后用同一上限重跑，从该区间第一页开始。`full` 不加版本过滤，要求上限覆盖所有可见记录。用 `SELECT * FROM sync_records WHERE missing` 查看可能已删除或不再可见的记录。本地保留原数据，记录重现会清除标记。切换站点、URL 或表会被拒绝，来源标识无法识别权限变化。
+
 ## 多维表格读取预览
 
 在可信宿主注入具有目标多维表格及相应接口读取权限的 `FEISHU_ACCESS_TOKEN` 或 `LARK_ACCESS_TOKEN`。同一进程的 SQL 用户共享该身份。短期令牌优先且不会自动续期。也可以只配置 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`，国际站改用 `LARK_` 前缀。多维表格按查询需要分别申请 `base:table:read`、`base:field:read`、`base:view:read`、`base:record:read`，应用还需目标文档授权。
