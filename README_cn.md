@@ -165,3 +165,11 @@ FROM read_feishu_sheet('https://team.feishu.cn/sheets/TOKEN','tab!A2:B20');
 `feishu_doc_info(url)` 返回标题、文档 ID、版本和元数据 JSON，`read_feishu_doc(url)` 返回纯文本，`feishu_doc_blocks(url)` 每行返回一个块。国际站对应 `lark_doc_info`、`read_lark_doc`、`lark_doc_blocks`。接受本站 HTTPS `/docx/` 直链和指向 `docx` 的 `/wiki/` 链接。不支持旧版 `/doc/` 或写入。托管 OAuth 请求 `docx:document:readonly`，知识库链接还需 `wiki:wiki:readonly` 和相应资源的访问权限。
 
 [示例](examples/docs.sql) 提取段落、标题和列表中的普通文字。列类型均为 VARCHAR，按 `block_index::BIGINT` 排序可恢复从 1 开始的接口返回顺序。`parent_id`、`children`（有值时为 JSON 数组）和 `raw_json` 保留结构。块扫描先读取[元数据](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/get)，再按同一版本[分页](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/list)。并发编辑可能导致需要历史版本权限，版本不可读时查询报错。[纯文本](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/raw_content) 独立读取，无法指定版本。每页 100 块，每次扫描最多 1000 页，游标最多 4096 字节，单次响应最多 12 MiB。
+
+### 文档内嵌表格
+
+`feishu_doc_cells(url)` 和 `lark_doc_cells(url)` 沿用块读取函数的链接与权限。原生表格（块类型 31）每个物理单元格返回一行，包括空单元格，所有列为 VARCHAR。内嵌电子表格（类型 30）需单独读取。[SQL 示例](examples/doc_cells.sql) 用 PIVOT 还原宽表，保留前导零，不自动推断表头。
+
+按 `document_id`、`revision_id`、`table_id` 区分表格。`row_no` 和 `column_no` 从 1 开始，按[先行后列](https://open.feishu.cn/document/ukTMukTMukTM/uUDN04SN0QjL1QDN/document-docx/docx-v1/faq)排列，排序时转整数。`cell_id` 和 `child_ids` 标识单元格及直接子块。`cell_text` 按子块顺序拼接普通文字，块之间插入换行。非文本元素、不支持的块和嵌套内容会标记 `text_partial`，富文本请查原始块。`merge_json` 保留接口按位置返回的合并信息，不展开或填充合并区域。
+
+扫描先缓存同一版本的所有块。序列化后的块 JSON 合计超过 32 MiB、行列数与格子数不符、单元格引用缺失或重复、父节点不符、非空合并数组长度不符均报错。

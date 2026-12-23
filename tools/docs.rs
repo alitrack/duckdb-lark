@@ -6,6 +6,40 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+// Deliberately return cell blocks and text in a different order than the grid.
+fn grid(mode: &str, next: bool) -> String {
+    if mode == "cells-none" {
+        return r#"{"items":[],"has_more":false}"#.into();
+    }
+    if next {
+        let page = r#"{"items":[
+ {"block_id":"C3","parent_id":"T","block_type":32,"children":["P3"]},
+ {"block_id":"P2","parent_id":"C1","block_type":2,"text":{"elements":[{"text_run":{"content":"尾"}}]}},
+ {"block_id":"P3","parent_id":"C3","block_type":27},
+ {"block_id":"C1","parent_id":"T","block_type":32,"children":["P1","P2"]},
+ {"block_id":"C2","parent_id":"T","block_type":32},
+ {"block_id":"C4","parent_id":"T","block_type":32,"children":["P4"]}
+ ],"has_more":false}"#;
+        return match mode {
+            "cells-parent" => page.replace(r#""parent_id":"C1""#, r#""parent_id":"C2""#),
+            "cells-missing" => page.replace("P4", "P5"),
+            "cells-reuse" => page.replace("P2\"]", "P1\"]"),
+            "cells-orphan" => page.replace("[\n", "[{\"block_id\":\"X\",\"block_type\":32},\n"),
+            _ => page.into(),
+        };
+    }
+    let page = r#"{"items":[
+ {"block_id":"P4","parent_id":"C4","block_type":2,"text":{"elements":[{"text_run":{"content":"42"}},{"mention_user":{}}]}},
+ {"block_id":"T","block_type":31,"children":["C1","C2","C3","C4"],"table":{"cells":["C1","C2","C3","C4"],"property":{"row_size":2,"column_size":2,"merge_info":[{"row_span":1,"col_span":2},{"row_span":0,"col_span":0},{},{}]}}},
+ {"block_id":"P1","parent_id":"C1","block_type":2,"text":{"elements":[{"text_run":{"content":"00"}},{"text_run":{"content":"1"}}]}}
+ ],"has_more":true,"page_token":"a+/="}"#;
+    match mode {
+        "cells-size" => page.replace("row_size\":2", "row_size\":3"),
+        "cells-order" => page.replacen("C2", "C3", 1),
+        "cells-merge" => page.replace(",{},{}", ",{}"),
+        _ => page.into(),
+    }
+}
 fn case(site: &str, mode: &str, expected: &str, error: Option<&str>) {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     server.set_nonblocking(true).unwrap();
@@ -32,6 +66,11 @@ fn case(site: &str, mode: &str, expected: &str, error: Option<&str>) {
  "legacy"=>format!("from read_{site}_doc('https://team.{domain}/doc/D')"),
  "cross"=>format!("from read_{site}_doc('https://team.{}/docx/D')",if site=="lark"{"feishu.cn"}else{"larksuite.com"}),
  _=>format!("select revision_id,block_index,block_id,parent_id,block_type,children,raw_json->>'block_id' from {site}_doc_blocks('{link}') order by block_index::int")};
+    let query = if mode.starts_with("cells") {
+        format!("select revision_id,table_id,row_no,column_no,cell_id,cell_text,text_partial,merge_json->>'col_span' from {site}_doc_cells('{link}') order by row_no,column_no")
+    } else {
+        query
+    };
     let sql = format!("load '{file}'; {query}");
     let mut child = Command::new(env::var("DUCKDB").unwrap_or("duckdb".into()));
     child
@@ -163,7 +202,11 @@ fn case(site: &str, mode: &str, expected: &str, error: Option<&str>) {
             };
             (
                 format!("{api}/blocks?page_size=100&document_revision_id=7{suffix}"),
-                data.into(),
+                if mode.starts_with("cells") {
+                    grid(mode, next)
+                } else {
+                    data.into()
+                },
             )
         };
         assert_eq!(headers[0], format!("GET {path} HTTP/1.1"));
@@ -190,6 +233,8 @@ fn case(site: &str, mode: &str, expected: &str, error: Option<&str>) {
     assert_eq!(
         events,
         match mode {
+            "cells-none" => "MB",
+            m if m.starts_with("cells") => "MBB",
             "renew" => "ADAD",
 
             "wiki" => "WD",
@@ -220,6 +265,8 @@ fn main() {
             ("info", "D|标题|7"),
             ("text", "D|中文\nline2"),
             ("wiki", "D|中文\nline2"),
+            ("cells-none",""),
+            ("cells","7|T|1|1|C1|001\n尾|false|2\n7|T|1|2|C2||false|0\n7|T|2|1|C3||true|\n7|T|2|2|C4|42|true|"),
             ("empty", "D|"),
             ("renew", "D|中文\nline2"),
             ("limit", ""),
@@ -229,6 +276,13 @@ fn main() {
             case(site, m, out, None);
         }
         for (m, e) in [
+            ("cells-parent", "Docs table parent mismatch"),
+            ("cells-missing", "missing or reused"),
+            ("cells-reuse", "missing or reused"),
+            ("cells-size", "Docs table shape mismatch"),
+            ("cells-order", "Docs table shape mismatch"),
+            ("cells-merge", "Docs merge count mismatch"),
+            ("cells-orphan", "unreferenced Docs cell"),
             ("zero", "invalid Docs revision"),
             ("mismatch", "Docs identity mismatch"),
             ("null", "invalid Docs text"),

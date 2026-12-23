@@ -1,3 +1,4 @@
+mod cells;
 use crate::base::valid_id;
 use crate::{
     http::{Api, Failure},
@@ -17,6 +18,7 @@ enum Kind {
     Info,
     Text,
     Blocks,
+    Cells,
 }
 #[derive(Clone)]
 struct Plan {
@@ -37,6 +39,7 @@ unsafe fn bind_plan(b: &BindInfo, lark: bool, kind: Kind) -> Result<Plan, String
     let columns: &[&str] = match kind {
         Kind::Info => &["document_id", "title", "revision_id", "raw_json"],
         Kind::Text => &["document_id", "content"],
+        Kind::Cells => cells::COLUMNS,
         Kind::Blocks => &[
             "document_id",
             "revision_id",
@@ -175,9 +178,18 @@ impl Reader {
         ])
     }
     pub(crate) fn page(&mut self) -> Result<Rows, String> {
+        if matches!(self.plan.kind, Kind::Cells) {
+            if self.pages != 0 {
+                return Ok(vec![]);
+            }
+            return cells::collect(self);
+        }
+        self.next_rows()
+    }
+    fn next_rows(&mut self) -> Result<Rows, String> {
         if self.pages == 0 {
             let rows = self.start()?;
-            if !matches!(self.plan.kind, Kind::Blocks) {
+            if !matches!(self.plan.kind, Kind::Blocks | Kind::Cells) {
                 self.pages = 1;
                 return Ok(rows);
             }
@@ -255,6 +267,8 @@ macro_rules! binder {
         });
     };
 }
+binder!(feishu_doc_cells, false, Cells);
+binder!(lark_doc_cells, true, Cells);
 binder!(feishu_doc_info, false, Info);
 binder!(lark_doc_info, true, Info);
 binder!(read_feishu_doc, false, Text);
@@ -267,6 +281,8 @@ pub unsafe fn register(con: &Connection) -> Result<(), ExtensionError> {
             "feishu_doc_info",
             feishu_doc_info as unsafe extern "C" fn(libduckdb_sys::duckdb_bind_info),
         ),
+        ("feishu_doc_cells", feishu_doc_cells),
+        ("lark_doc_cells", lark_doc_cells),
         ("lark_doc_info", lark_doc_info),
         ("read_feishu_doc", read_feishu_doc),
         ("read_lark_doc", read_lark_doc),
