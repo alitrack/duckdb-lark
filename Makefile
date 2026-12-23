@@ -72,3 +72,6 @@ e2e: smoke
 	DUCKDB=$(DUCKDB) build/docs
 	rustc --edition=2021 tools/wiki_tree.rs -o build/wiki_tree$(if $(filter Windows_NT,$(OS)),.exe)
 	DUCKDB=$(DUCKDB) build/wiki_tree
+	rustc --edition=2021 --cfg 'feature="fixtures"'  examples/wiki_mirror.rs -o build/mirror_fixture$(if $(filter Windows_NT,$(OS)),.exe)
+	rustc --edition=2021 tools/wiki_mirror.rs -o build/wiki_mirror_test$(if $(filter Windows_NT,$(OS)),.exe)
+	DUCKDB=$(DUCKDB) build/wiki_mirror_test

@@ -217,3 +217,23 @@ The scan buffers a single revision before returning rows. Above 32 MiB of serial
 The nine node columns are followed by `depth`, `title_path`, `token_path` and `resource_count`, all VARCHAR. Both paths are JSON arrays including the node itself. Missing titles remain null. `resource_count` counts all placements with the same `(obj_type, obj_token)` in this scan. Only `has_child` nodes are expanded by their own node token. Shortcut targets are never followed into another space.
 
 The scan gathers all rows before returning data. It fails on repeated node tokens (including cycles), missing `has_child`, a child flag at the depth limit, excess nodes, more than 1,000 listing pages across the tree, or a 32 MiB output budget (UTF-8 field lengths plus five bytes per count). Positive SQL LIMIT does not reduce traversal. Production scans pause 610 ms between listing pages to accommodate the [Feishu quota](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space-node/list). Coordinate quotas across callers. Results reflect visible nodes during traversal. Concurrent edits can change the inventory.
+
+### Incremental Wiki text mirror
+
+[Run the Rust example](examples/wiki_mirror.rs) from this trusted checkout with a local release build and DuckDB CLI 2.0.1. It loads the unsigned branch binary. Supply Wiki and Docs read credentials in the host environment. Set `WIKI_SITE` to `feishu` or `lark`, replace the numeric space ID and choose a stable non-secret identity label. Use an absolute path to a new, private database and a single writer per site, space and identity. The label is operator supplied and cannot verify credentials.
+```sh
+rustc --edition=2021 examples/wiki_mirror.rs -o build/wiki_mirror
+export WIKI_SITE=feishu WIKI_SPACE=123 WIKI_PROFILE=team-reader
+build/wiki_mirror "$HOME/team.duckdb"
+```
+
+```sql
+SELECT document_id, revision_id, title, content FROM wiki_mirror_current;
+SELECT document_id, status, reason FROM wiki_jobs WHERE status IN ('failed','pending');
+SELECT title_path, document_id FROM wiki_inventory JOIN wiki_mirror_current
+  ON obj_token=document_id WHERE obj_type='docx';
+```
+
+Each run transactionally replaces `wiki_inventory` and `wiki_jobs` after a complete tree scan. A failed scan leaves the previous run visible. Each distinct `docx` object gets a separate DuckDB CLI process and transaction. A matching revision skips the body. Changed documents use metadata → raw text → metadata. A revision mismatch or regression fails that document. This detects observed changes but cannot guarantee an atomic remote snapshot. Reruns rescan the tree and check revisions again, including completed documents. Allow for process startup, separate authentication and a 650 ms pause per document.
+
+Exit 0 means success, 2 means partial failure, 1 means a run error. `wiki_mirror_current` exposes only successful jobs from the last committed inventory, possibly a partial set. `wiki_cache` retains the last good plain text even after failures, permission changes or removal. Protect the file and manage retention separately. Failure categories are best effort. No remote writes.

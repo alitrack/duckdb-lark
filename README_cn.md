@@ -181,3 +181,23 @@ FROM read_feishu_sheet('https://team.feishu.cn/sheets/TOKEN','tab!A2:B20');
 在原有九列后增加 `depth`、`title_path`、`token_path`、`resource_count`，所有列均为 VARCHAR。两条路径都是包含当前节点的 JSON 数组，缺失标题保留为 null。`resource_count` 统计本次扫描中相同 `(obj_type, obj_token)` 的出现次数。仅按 `has_child` 和节点自身标识展开，不跨空间追踪快捷方式目标。
 
 完整收集后才返回数据。节点标识重复（含循环）、缺少 `has_child`、达到深度上限仍有子节点、节点超限、全树超过 1000 页或输出预算超过 32 MiB（各字段 UTF-8 字节数加每行预留 5 字节计数）均报错。正数 LIMIT 不减少遍历请求。正式构建每次翻页或更换父节点前等待 610 毫秒，参考[飞书频率限制](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space-node/list)，并发调用方需协调总配额。结果受权限和遍历期间目录变更影响。
+
+### 知识库正文增量镜像
+
+在可信仓库根目录使用本地 Release 构建及 DuckDB CLI 2.0.1 运行 [Rust 示例](examples/wiki_mirror.rs)。程序加载分支的未签名扩展。宿主提供 Wiki 与 Docs 读取凭据。`WIKI_SITE` 可选 `feishu` 或 `lark`，替换数字空间 ID 和非敏感身份标签。每个站点、空间、身份使用单独的新数据库，传入绝对路径，限制文件访问权限，只运行一个写入进程。身份标签由操作者维护，无法验证实际凭据。
+```sh
+rustc --edition=2021 examples/wiki_mirror.rs -o build/wiki_mirror
+export WIKI_SITE=feishu WIKI_SPACE=123 WIKI_PROFILE=team-reader
+build/wiki_mirror "$HOME/team.duckdb"
+```
+
+```sql
+SELECT document_id, revision_id, title, content FROM wiki_mirror_current;
+SELECT document_id, status, reason FROM wiki_jobs WHERE status IN ('failed','pending');
+SELECT title_path, document_id FROM wiki_inventory JOIN wiki_mirror_current
+  ON obj_token=document_id WHERE obj_type='docx';
+```
+
+每次完整扫描后，在同一事务中替换 `wiki_inventory` 目录和 `wiki_jobs` 任务清单。扫描失败时保留上次结果。按 `docx` 底层对象去重，每篇独立启动 DuckDB CLI 并提交事务。版本相同只查元数据。下载正文前后各读一次元数据，版本不一致或倒退则记为失败。这能发现两次读取之间可见的版本变化，无法保证远端原子快照。中断后重跑会重新遍历目录并复查版本，已保存且版本未变的正文不会重复下载。每篇有进程启动、独立认证和 650 毫秒等待开销。
+
+退出码 0 表示成功，2 表示部分文档失败，1 表示运行错误。`wiki_mirror_current` 只展示最近一次成功提交目录中已采集或确认未变的文档，可能只有部分结果。`wiki_cache` 保留上次成功的纯文本，包括失败、权限变化或已移出目录的文档，需自行管理文件权限和保留期限。失败原因按已知错误分类。全程只读远端。
