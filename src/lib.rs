@@ -1,4 +1,5 @@
 //! Only the opt-in auto readers request a snapshot at bind time.
+mod attachment;
 mod auth;
 mod auto;
 mod base;
@@ -152,6 +153,7 @@ unsafe fn register(con: &Connection) -> Result<(), ExtensionError> {
         }
         con.register_table(f.bind(bind).init(init).scan(scan))?;
     }
+    attachment::register(con)?;
     base::register(con)?;
     auto::register(con)?;
     base_write::register(con)?;

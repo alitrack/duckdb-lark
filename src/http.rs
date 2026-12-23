@@ -114,6 +114,63 @@ impl Api {
             .map(Value::take)
             .ok_or_else(|| unknown.into())
     }
+    // Only the trusted host selects the media object. Never follow record URLs.
+    pub fn attachment(lark: bool, file: &str, size: i64) -> Result<Vec<u8>, String> {
+        if !crate::base::valid_id(file) || !(0..=16_777_216).contains(&size) {
+            return Err("invalid attachment token or size (0-16777216)".into());
+        }
+        let key = if lark {
+            "LARK_BASE_ATTACHMENT_TOKEN"
+        } else {
+            "FEISHU_BASE_ATTACHMENT_TOKEN"
+        };
+        if std::env::var(key).as_deref() != Ok(file) {
+            return Err("attachment not enabled for this site and token".into());
+        }
+        let api = Self::base(lark, "docs:document.media:download")?;
+        let url = format!("{}/open-apis/drive/v1/medias/{file}/download", api.origin);
+        for attempt in 0..2 {
+            let token = api.auth.token(&api.client)?;
+            let response = api
+                .client
+                .get(&url)
+                .bearer_auth(token.as_str())
+                .send()
+                .map_err(|_| "attachment transport failure")?;
+            if response.status() == StatusCode::UNAUTHORIZED
+                && attempt == 0
+                && api.auth.reject(&token)
+            {
+                continue;
+            }
+            if response.status() != StatusCode::OK {
+                return Err(format!("attachment HTTP {}", response.status().as_u16()));
+            }
+            if !response
+                .headers()
+                .get("content-disposition")
+                .is_some_and(|v| !v.is_empty())
+                || response.headers().contains_key("content-range")
+                || response.headers().contains_key("content-encoding")
+            {
+                return Err("invalid attachment response headers".into());
+            }
+            let size = size as u64;
+            if response.content_length().is_some_and(|n| n != size) {
+                return Err("attachment size mismatch".into());
+            }
+            let mut bytes = Vec::new();
+            response
+                .take(size + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| "attachment read failure")?;
+            if bytes.len() as u64 != size {
+                return Err("attachment size mismatch".into());
+            }
+            return Ok(bytes);
+        }
+        Err("attachment authentication failure".into())
+    }
     pub fn get(&self, path: &str) -> Result<Value, Failure> {
         self.read(path, None)
     }

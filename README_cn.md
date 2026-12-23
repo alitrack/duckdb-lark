@@ -59,7 +59,7 @@ ORDER BY "金额" DESC;
 - 已有短期令牌时，设置 `FEISHU_ACCESS_TOKEN`，省略 Bearer 前缀。非空令牌优先，失效时不会自动换用应用身份。
 - 自建应用自动续期时，取消上述变量并设置 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`。`FEISHU_SHEETS_SCOPE` 默认只申请 `sheets:spreadsheet:readonly`。仅开通读写权限的应用可显式指定 `sheets:spreadsheet`。这会申请权限更大的令牌，仍需显式指定写入目标才能写表。
 
-每站在进程内存中分别缓存电子表格和六种多维表格权限对应的应用凭据与令牌。请求时按有效期的 10% 提前续期，取整秒，最多提前 60 秒。GET 请求遇到 HTTP 401 或接口码 99991663 触发一次重新取令牌和重试，403 直接报错。轮换凭据后重启宿主清空缓存。当前 C API 版本没有注册 `CREATE SECRET` 类型。所有 SQL 共享进程身份，禁止用于不可信或多租户 SQL。链接可能进入 SQL 历史。
+每站在进程内存中分别缓存电子表格、素材下载和六种多维表格权限对应的应用凭据与令牌。请求时按有效期的 10% 提前续期，取整秒，最多提前 60 秒。JSON GET 请求遇到 HTTP 401 或接口码 99991663 触发一次重新取令牌和重试，403 直接报错。轮换凭据后重启宿主清空缓存。当前 C API 版本没有注册 `CREATE SECRET` 类型。所有 SQL 共享进程身份，禁止用于不可信或多租户 SQL。链接可能进入 SQL 历史。
 
 ```sql
 LOAD './build/lark.duckdb_extension';
@@ -111,7 +111,7 @@ FROM read_feishu_sheet('https://team.feishu.cn/sheets/TOKEN','tab!A2:B20');
 | 附件（17） | `file_token`、`name`、`mime_type`、`size_bytes`、`url`、`tmp_url` |
 | 单向和双向关联（18、21） | `linked_record_id` |
 
-`item_index` 和 `size_bytes` 为 BIGINT，其余列为 VARCHAR。`user_id` 取自返回的 `id`。关联支持 ID 数组、含 `record_id` 的对象数组或包含 `link_record_ids` 数组的对象。部分富文本及其他结构可能不兼容，可用原始读取函数获取完整单元格 JSON。人员和附件信息可能敏感，扩展不访问返回的链接或下载文件。
+`item_index` 和 `size_bytes` 为 BIGINT，其余列为 VARCHAR。`user_id` 取自返回的 `id`。关联支持 ID 数组、含 `record_id` 的对象数组或包含 `link_record_ids` 数组的对象。部分富文本及其他结构可能不兼容，可用原始读取函数获取完整单元格 JSON。人员和附件信息可能敏感，展开函数不访问返回的链接或下载文件。
 
 每次调用在绑定时读取字段定义和全部可见记录，`DESCRIBE` 和 `LIMIT 0` 也会读取，需要字段与记录读取权限。输入 ID 加字段 JSON、展开后的输出值各限 32 MiB，字符串按字节计，其他输出格各计 8 字节。最多输出 100 万格，实际内存占用可能更高。展开函数只读，更新使用下方独立接口。
 
@@ -133,3 +133,9 @@ FROM read_feishu_sheet('https://team.feishu.cn/sheets/TOKEN','tab!A2:B20');
 执行需要 `<SITE>_BASE_WRITE_URL`、`<SITE>_BASE_WRITE_TABLE` 和 `<SITE>_BASE_WRITE_MODE=complex-update`（国际站使用 `LARK_` 前缀）。写入需 `base:record:update`，读回核验需 `base:record:read`。更新使用所给的小写 UUIDv4 客户端令牌至多发送一次，随后的 `batch_get` 不会自动重试。多选、人员和关联按集合核对，超链接逐项核对。暂不支持附件、富文本、删除及与标量字段混写。失败后先检查目标表，不要盲目重放。
 
 人员使用默认的 `open_id`。字段名、选项名各限 1024 字节，整表最多 512 个字段。超链接文本和地址各限 50000 字符，拒绝去除前导空白后以 `=` 开头的值。地址仅接受不含凭据和空白的 HTTP(S) 链接。清空后须明确读回空列表或 null。读回缺列或关联结果标记 `has_more=true` 均报核验失败，此时远端可能已经更新，请先检查目标表。
+
+## 下载单个附件
+
+先[查询附件元数据](examples/base_attachment.sql)，再调用 `download_feishu_base_attachment(file_token, size_bytes)` 或 `download_lark_base_attachment(file_token, size_bytes)`。宿主必须通过 `FEISHU_BASE_ATTACHMENT_TOKEN` 或 `LARK_BASE_ATTACHMENT_TOKEN` 放行一个完全匹配的文件标识，默认关闭。授权范围为整个可信进程内的这一个素材，不检查它属于哪张表。不要向不可信 SQL 开放进程。
+
+[素材接口](https://open.feishu.cn/document/server-docs/docs/drive-v1/media/download)要求有下载权限。托管 OAuth 请求 `docs:document.media:download`，HTTP 401 时只刷新重试一次。标识限 1–128 个 ASCII 字母或数字，须给出准确字节数，允许 0–16 MiB。扫描时只请求固定站点，返回一行 `size_bytes BIGINT` 和 `content BLOB`，内容保存在内存中。重定向、分段响应、带内容编码、缺少 Content-Disposition 或大小不符都会报错。不写磁盘，不上传，不支持高级权限要求的 `extra` 参数。调用方合计请遵守每秒 5 次的服务限制。
